@@ -1,0 +1,6 @@
+{
+  "name": "CadenceGrid",
+  "description": "Collaborative sequential event tracker with a responsive calendar grid, real-time Firestore sync, smart reminders, audit logs, and streak analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

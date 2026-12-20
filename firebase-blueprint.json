@@ -1,0 +1,412 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal non-PII user display profile strictly scoped to its owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "BoardRef": {
+      "title": "BoardRef",
+      "description": "Owner-scoped bookmark referencing a board created or joined by the user.",
+      "type": "object",
+      "properties": {
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["boardId", "title", "role", "joinedAt", "updatedAt"]
+    },
+    "Board": {
+      "title": "Board",
+      "description": "Shared sequential event schedule board containing series, occurrences, and immutable logs.",
+      "type": "object",
+      "properties": {
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "startDateIso": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 19,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$"
+        },
+        "durationDays": {
+          "type": "integer",
+          "description": "Schedule window length in full days (1 to 31)."
+        },
+        "shareEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "boardId",
+        "title",
+        "ownerId",
+        "createdByName",
+        "startDateIso",
+        "durationDays",
+        "shareEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BoardMember": {
+      "title": "BoardMember",
+      "description": "Collaborator record for a user who joined a shared board.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "joinedAt"]
+    },
+    "EventSeries": {
+      "title": "EventSeries",
+      "description": "Independent repeating event series definition within a board.",
+      "type": "object",
+      "properties": {
+        "seriesId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "intervalHours": {
+          "type": "number",
+          "description": "Repeat interval in hours (1 to 168)."
+        },
+        "startDateIso": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 19,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$"
+        },
+        "durationDays": {
+          "type": "integer",
+          "description": "Series duration in days (1 to 31)."
+        },
+        "colorHex": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "reminderEnabled": {
+          "type": "boolean"
+        },
+        "reminderOffsetMinutes": {
+          "type": "integer",
+          "description": "Minutes before scheduled time to notify (0 to 180)."
+        },
+        "occurrenceCount": {
+          "type": "integer",
+          "description": "Total generated occurrence cells (1 to 250)."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "seriesId",
+        "boardId",
+        "name",
+        "intervalHours",
+        "startDateIso",
+        "durationDays",
+        "colorHex",
+        "reminderEnabled",
+        "reminderOffsetMinutes",
+        "occurrenceCount",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Occurrence": {
+      "title": "Occurrence",
+      "description": "Single scheduled event occurrence cell belonging to a series.",
+      "type": "object",
+      "properties": {
+        "occurrenceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seriesId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "scheduledAtIso": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 19,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$"
+        },
+        "scheduledMs": {
+          "type": "integer"
+        },
+        "dayNumber": {
+          "type": "integer"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completedAtMs": {
+          "type": "integer"
+        },
+        "completedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "completedByName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "occurrenceId",
+        "boardId",
+        "seriesId",
+        "index",
+        "scheduledAtIso",
+        "scheduledMs",
+        "dayNumber",
+        "completed",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable activity record appended whenever occurrences or series change.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "board_created",
+            "board_updated",
+            "series_created",
+            "series_renamed",
+            "series_updated",
+            "series_deleted",
+            "occurrence_completed",
+            "occurrence_unchecked"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "seriesId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "occurrenceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "logId",
+        "boardId",
+        "action",
+        "summary",
+        "actorUid",
+        "actorName",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-scoped display profile (no PII email/phone stored)."
+    },
+    "/users/{userId}/boardRefs/{boardId}": {
+      "schema": { "$ref": "#/entities/BoardRef" },
+      "description": "Owner-scoped references to boards owned or joined via share link."
+    },
+    "/boards/{boardId}": {
+      "schema": { "$ref": "#/entities/Board" },
+      "description": "Top-level collaborative sequential event tracking boards."
+    },
+    "/boards/{boardId}/members/{userId}": {
+      "schema": { "$ref": "#/entities/BoardMember" },
+      "description": "Authorized collaborators who joined a shared board."
+    },
+    "/boards/{boardId}/series/{seriesId}": {
+      "schema": { "$ref": "#/entities/EventSeries" },
+      "description": "Independent repeating event series definitions on a board."
+    },
+    "/boards/{boardId}/occurrences/{occurrenceId}": {
+      "schema": { "$ref": "#/entities/Occurrence" },
+      "description": "Scheduled occurrence cells belonging to series on a board."
+    },
+    "/boards/{boardId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit trail for all board mutations."
+    }
+  }
+}

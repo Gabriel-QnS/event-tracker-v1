@@ -1,0 +1,12 @@
+{
+  "projectId": "generative-ai-for-gmail",
+  "appId": "1:754979960184:web:84bac31df3d3dd2453848d",
+  "apiKey": "AIzaSyDepmrOemvE7xB0DdsV4VByoKp259N1ZdM",
+  "authDomain": "generative-ai-for.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-18df5c2e-5435-4e0d-835c-02ff36e95077",
+  "storageBucket": "generative-ai-for-gmail.firebasestorage.app",
+  "messagingSenderId": "754979960184",
+  "measurementId": "",
+  "oAuthClientId": "754979960184-3r3vcm2vcklbss5nmll1c8lr2k2lj883.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}
