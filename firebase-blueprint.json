@@ -58,9 +58,37 @@
       },
       "required": ["boardId", "title", "role", "joinedAt", "updatedAt"]
     },
+    "GlobalAuthorizedEmail": {
+      "title": "GlobalAuthorizedEmail",
+      "description": "Admin-managed allowlist directory of Google accounts pre-approved for admin-owned boards.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "addedByUid", "createdAt"]
+    },
     "Board": {
       "title": "Board",
-      "description": "Shared sequential event schedule board containing series, occurrences, and immutable logs.",
+      "description": "Strictly isolated sequential event schedule board controlled by its owner.",
       "type": "object",
       "properties": {
         "boardId": {
@@ -119,9 +147,74 @@
         "updatedAt"
       ]
     },
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "Per-board allowlist entry granting a verified Google email access to a board.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "authorizedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "authorizedByUid", "createdAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Pending request submitted by a signed-in user opening a shared board link before authorization.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "denied"]
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "status", "requestedAt", "updatedAt"]
+    },
     "BoardMember": {
       "title": "BoardMember",
-      "description": "Collaborator record for a user who joined a shared board.",
+      "description": "Collaborator display record for a user authorized on a board.",
       "type": "object",
       "properties": {
         "uid": {
@@ -311,7 +404,7 @@
     },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "Immutable activity record appended whenever occurrences or series change.",
+      "description": "Immutable activity record appended whenever occurrences, series, or access change.",
       "type": "object",
       "properties": {
         "logId": {
@@ -336,7 +429,15 @@
             "series_updated",
             "series_deleted",
             "occurrence_completed",
-            "occurrence_unchecked"
+            "occurrence_unchecked",
+            "member_authorized",
+            "member_revoked",
+            "access_denied",
+            "inventory_created",
+            "inventory_updated",
+            "inventory_deleted",
+            "email_reminder_sent",
+            "owner_message_sent"
           ]
         },
         "summary": {
@@ -377,6 +478,362 @@
         "actorName",
         "createdAt"
       ]
+    },
+    "CompletedArchiveItem": {
+      "title": "CompletedArchiveItem",
+      "description": "Preserved snapshot of a completed occurrence saved when its series schedule is edited or shifted.",
+      "type": "object",
+      "properties": {
+        "archiveId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seriesId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seriesName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "seriesColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "originalScheduledAtIso": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 19,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$"
+        },
+        "originalScheduledMs": {
+          "type": "integer"
+        },
+        "originalDayNumber": {
+          "type": "integer"
+        },
+        "completedAtMs": {
+          "type": "integer"
+        },
+        "completedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "archivedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "archivedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "archiveId",
+        "boardId",
+        "seriesId",
+        "seriesName",
+        "seriesColor",
+        "originalScheduledAtIso",
+        "originalScheduledMs",
+        "originalDayNumber",
+        "completedAtMs",
+        "completedByUid",
+        "completedByName",
+        "archivedByUid",
+        "archivedAt",
+        "reason"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Tracked inventory item belonging to a board, kept compact without embedded image data.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Current stock on hand (EN INVENTARIO, 0 to 999999)."
+        },
+        "totalNeeded": {
+          "type": "integer",
+          "description": "Optional total units required (TOTAL NECESARIO, 0 to 999999)."
+        },
+        "used": {
+          "type": "integer",
+          "description": "Optional units already consumed (USADOS, 0 to 999999)."
+        },
+        "pending": {
+          "type": "integer",
+          "description": "Pending / on-order quantity (0 to 999999)."
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "minStock": {
+          "type": "integer",
+          "description": "Optional low-stock alert threshold (0 to 999999)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "hasImage": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "itemId",
+        "boardId",
+        "name",
+        "quantity",
+        "pending",
+        "hasImage",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryImage": {
+      "title": "InventoryImage",
+      "description": "Compressed raster image data URL stored separately from inventory item counters.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 30,
+          "maxLength": 180000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["itemId", "boardId", "dataUrl", "updatedByUid", "updatedAt"]
+    },
+    "BoardMedia": {
+      "title": "BoardMedia",
+      "description": "Compressed board profile avatar or banner image stored separately from board metadata.",
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string",
+          "enum": ["profile", "banner"]
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 30,
+          "maxLength": 240000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["slot", "boardId", "dataUrl", "updatedByUid", "updatedAt"]
+    },
+    "EmailSubscription": {
+      "title": "EmailSubscription",
+      "description": "Email reminder opt-in/opt-out preference for an authorized Google account on a board.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "subscribed": {
+          "type": "boolean"
+        },
+        "lastSentAtMs": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "boardId", "subscribed", "updatedAt"]
+    },
+    "OwnerMessage": {
+      "title": "OwnerMessage",
+      "description": "Latest message sent by an approved user to the board owner, rate-limited to 1 message every 12 hours per senderUid.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["sent", "saved_only"]
+        },
+        "sentAtMs": {
+          "type": "integer"
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "senderUid",
+        "boardId",
+        "senderEmail",
+        "senderName",
+        "subject",
+        "body",
+        "deliveryStatus",
+        "sentAtMs",
+        "sentAt"
+      ]
     }
   },
   "firestore": {
@@ -386,15 +843,31 @@
     },
     "/users/{userId}/boardRefs/{boardId}": {
       "schema": { "$ref": "#/entities/BoardRef" },
-      "description": "Owner-scoped references to boards owned or joined via share link."
+      "description": "Owner-scoped references to boards owned or authorized for the user."
+    },
+    "/globalAuthorized/{email}": {
+      "schema": { "$ref": "#/entities/GlobalAuthorizedEmail" },
+      "description": "Admin-managed directory of Google emails pre-approved for admin-owned boards."
     },
     "/boards/{boardId}": {
       "schema": { "$ref": "#/entities/Board" },
-      "description": "Top-level collaborative sequential event tracking boards."
+      "description": "Strictly isolated sequential event tracking boards owned by individual Google users."
+    },
+    "/boards/{boardId}/media/{slot}": {
+      "schema": { "$ref": "#/entities/BoardMedia" },
+      "description": "Owner-uploaded board profile avatar and banner images."
+    },
+    "/boards/{boardId}/authorizedEmails/{email}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Per-board allowlist strictly managed by the board owner."
+    },
+    "/boards/{boardId}/accessRequests/{userId}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Access requests submitted by signed-in visitors opening a board link prior to authorization."
     },
     "/boards/{boardId}/members/{userId}": {
       "schema": { "$ref": "#/entities/BoardMember" },
-      "description": "Authorized collaborators who joined a shared board."
+      "description": "Display names of authorized collaborators who opened a board."
     },
     "/boards/{boardId}/series/{seriesId}": {
       "schema": { "$ref": "#/entities/EventSeries" },
@@ -404,9 +877,29 @@
       "schema": { "$ref": "#/entities/Occurrence" },
       "description": "Scheduled occurrence cells belonging to series on a board."
     },
+    "/boards/{boardId}/completedArchive/{archiveId}": {
+      "schema": { "$ref": "#/entities/CompletedArchiveItem" },
+      "description": "Preserved completed occurrence snapshots shown on the board after schedule edits."
+    },
+    "/boards/{boardId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Inventory items tracked on a board (defaults to ITEM 1 and ITEM 2)."
+    },
+    "/boards/{boardId}/inventoryImages/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryImage" },
+      "description": "Compressed uploaded photos for inventory items on a board."
+    },
+    "/boards/{boardId}/emailSubscriptions/{email}": {
+      "schema": { "$ref": "#/entities/EmailSubscription" },
+      "description": "Per-account email notification subscription status (next-event reminders with unsubscribe)."
+    },
+    "/boards/{boardId}/ownerMessages/{senderUid}": {
+      "schema": { "$ref": "#/entities/OwnerMessage" },
+      "description": "Latest message from an approved user to the board owner, enforced at 1 per 12 hours."
+    },
     "/boards/{boardId}/logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
-      "description": "Immutable audit trail for all board mutations."
+      "description": "Immutable audit trail for all board mutations and access changes."
     }
   }
 }

@@ -12,9 +12,13 @@ import {
   Bell,
   BellOff,
   LogOut,
+  MessageSquare,
+  Moon,
   Plus,
   Settings2,
   Share2,
+  ShieldCheck,
+  Sun,
   Volume2,
   VolumeX,
   X,
@@ -28,26 +32,47 @@ import {
   signOutUser,
   testConnection,
 } from './lib/firebase';
+import { usePreferences } from './lib/preferences';
 import {
+  adjustInventoryCounter,
+  clearCompletedArchive,
   createDefaultBoard,
   createEventSeries,
+  createInventoryItem,
   deleteBoardCascade,
+  deleteBoardMedia,
+  deleteCompletedArchiveItem,
   deleteEventSeries,
+  deleteInventoryItem,
   ensureUserProfile,
+  isAdminUser,
   joinSharedBoard,
   removeBoardMember,
+  saveBoardMedia,
+  seedDefaultInventoryItems,
+  setEmailSubscription,
   toggleOccurrenceCompletion,
   updateBoardSettings,
   updateEventSeries,
+  updateInventoryItem,
 } from './services/boardService';
-import type {
-  AuditLog,
-  Board,
-  BoardMember,
-  BoardRef,
-  EventSeries,
-  Occurrence,
-  SeriesFormInput,
+import { checkEmailUnsubscribedOnServer } from './services/emailService';
+import {
+  DEFAULT_DURATION_DAYS,
+  DEFAULT_START_ISO,
+  type AuditLog,
+  type Board,
+  type BoardMedia,
+  type BoardMediaSlot,
+  type BoardMember,
+  type BoardRef,
+  type CompletedArchiveItem,
+  type EventSeries,
+  type InventoryImage,
+  type InventoryItem,
+  type InventoryItemFormInput,
+  type Occurrence,
+  type SeriesFormInput,
 } from './types/tracker';
 import {
   buildIcsContent,
@@ -58,16 +83,21 @@ import {
   triggerFileDownload,
 } from './utils/schedule';
 import { AuthGate } from './components/AuthGate';
+import { AdminAccessScreen } from './components/AdminAccessScreen';
+import { AccessRequestCard } from './components/AccessRequestCard';
 import { CalendarGrid } from './components/CalendarGrid';
+import { InventoryView } from './components/InventoryView';
+import { InventoryItemModal } from './components/InventoryItemModal';
 import { AnalyticsView } from './components/AnalyticsView';
 import { ActivityView } from './components/ActivityView';
 import { BottomCounterBar } from './components/BottomCounterBar';
 import { SeriesModal } from './components/SeriesModal';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
+import { ContactOwnerModal } from './components/ContactOwnerModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
-type ActiveTab = 'schedule' | 'analytics' | 'activity';
+type ActiveTab = 'schedule' | 'inventory' | 'analytics' | 'activity';
 
 interface ToastNotice {
   id: string;
@@ -97,41 +127,70 @@ function setBoardIdInUrl(boardId: string | null): void {
 }
 
 function TrackerWorkspace() {
+  const { lang, setLang, locale, theme, toggleTheme, timeFormat, hour12, setTimeFormat, t } =
+    usePreferences();
+
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [pendingUrlBoardId] = useState<string | null>(() => getInitialBoardIdFromUrl());
+  const [pendingUrlBoardId, setPendingUrlBoardId] = useState<string | null>(() =>
+    getInitialBoardIdFromUrl()
+  );
+  const [deniedBoardId, setDeniedBoardId] = useState<string | null>(null);
+  const [showAdminConsole, setShowAdminConsole] = useState(false);
+  const adminLandedRef = useRef(false);
+
   const [boardRefs, setBoardRefs] = useState<BoardRef[]>([]);
   const [boardRefsLoaded, setBoardRefsLoaded] = useState(false);
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [initializingBoard, setInitializingBoard] = useState(false);
   const autoProvisionedRef = useRef(false);
+  const resolvingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const [board, setBoard] = useState<Board | null>(null);
   const [seriesList, setSeriesList] = useState<EventSeries[]>([]);
   const [occurrences, setOccurrences] = useState<Occurrence[]>([]);
   const [members, setMembers] = useState<BoardMember[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [completedArchive, setCompletedArchive] = useState<CompletedArchiveItem[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [inventoryImages, setInventoryImages] = useState<Map<string, string>>(new Map());
+  const [boardProfileUrl, setBoardProfileUrl] = useState<string | null>(null);
+  const [boardBannerUrl, setBoardBannerUrl] = useState<string | null>(null);
   const [boardLoadError, setBoardLoadError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
   const [togglingIds, setTogglingIds] = useState<Set<string>>(new Set());
+  const [inventoryBusyIds, setInventoryBusyIds] = useState<Set<string>>(new Set());
+  const [seedingInventory, setSeedingInventory] = useState(false);
 
   // Modals
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<EventSeries | null>(null);
   const [seriesBusy, setSeriesBusy] = useState(false);
 
+  const [inventoryModalOpen, setInventoryModalOpen] = useState(false);
+  const [editingInventoryItem, setEditingInventoryItem] = useState<InventoryItem | null>(null);
+  const [inventoryModalBusy, setInventoryModalBusy] = useState(false);
+
+  const [deletingInventoryItem, setDeletingInventoryItem] = useState<InventoryItem | null>(null);
+  const [deleteInventoryBusy, setDeleteInventoryBusy] = useState(false);
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
+  const [contactOwnerOpen, setContactOwnerOpen] = useState(false);
 
   const [deletingSeries, setDeletingSeries] = useState<EventSeries | null>(null);
   const [deleteSeriesBusy, setDeleteSeriesBusy] = useState(false);
 
   const [confirmDeleteBoard, setConfirmDeleteBoard] = useState(false);
   const [deleteBoardBusy, setDeleteBoardBusy] = useState(false);
+
+  const [confirmClearArchive, setConfirmClearArchive] = useState(false);
+  const [clearArchiveBusy, setClearArchiveBusy] = useState(false);
 
   // Smart Reminders
   const [alarmMode, setAlarmMode] = useState<boolean>(() => {
@@ -156,9 +215,24 @@ function TrackerWorkspace() {
     }, 4000);
   }, []);
 
+  const isAdmin = isAdminUser(user);
+
+  // Keep document title synchronized with selected language
+  useEffect(() => {
+    document.title = 'Rastreador de Eventos';
+  }, [lang]);
+
   // Startup connection validation
   useEffect(() => {
     testConnection();
+  }, []);
+
+  // Track mount status across StrictMode double-invokes
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   // Auth listener
@@ -167,6 +241,10 @@ function TrackerWorkspace() {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
+        if (isAdminUser(nextUser) && !adminLandedRef.current && !getInitialBoardIdFromUrl()) {
+          adminLandedRef.current = true;
+          setShowAdminConsole(true);
+        }
         try {
           await ensureUserProfile(nextUser);
         } catch (err) {
@@ -176,12 +254,23 @@ function TrackerWorkspace() {
         setBoardRefs([]);
         setBoardRefsLoaded(false);
         setActiveBoardId(null);
+        setDeniedBoardId(null);
+        setShowAdminConsole(false);
+        adminLandedRef.current = false;
         setBoard(null);
         setSeriesList([]);
         setOccurrences([]);
         setMembers([]);
         setLogs([]);
+        setCompletedArchive([]);
+        setInventoryItems([]);
+        setInventoryImages(new Map());
+        setBoardProfileUrl(null);
+        setBoardBannerUrl(null);
+        setBoardLoadError(null);
         autoProvisionedRef.current = false;
+        resolvingRef.current = false;
+        setInitializingBoard(false);
       }
     });
     return unsub;
@@ -209,28 +298,45 @@ function TrackerWorkspace() {
   }, [authReady, uid]);
 
   // Resolve initial active board (URL ?boardId= > existing boardRef > auto-create default board once)
+  // Uses resolvingRef (not React state) so setting initializingBoard never cancels its own async resolution on F5 reload.
   useEffect(() => {
-    if (!authReady || !user || !boardRefsLoaded || activeBoardId || initializingBoard) return;
+    if (!authReady || !user || !boardRefsLoaded || activeBoardId || deniedBoardId || resolvingRef.current) {
+      return;
+    }
 
-    let cancelled = false;
     const resolve = async () => {
       if (pendingUrlBoardId) {
+        resolvingRef.current = true;
         setInitializingBoard(true);
-        const joined = await joinSharedBoard(user, pendingUrlBoardId);
-        if (!cancelled) {
-          if (joined) {
+        try {
+          const result = await joinSharedBoard(user, pendingUrlBoardId);
+          if (!mountedRef.current) return;
+          if (result.status === 'allowed') {
             setBoardLoadError(null);
-            setActiveBoardId(joined.boardId);
-            setBoardIdInUrl(joined.boardId);
+            setDeniedBoardId(null);
+            setActiveBoardId(result.board.boardId);
+            setBoardIdInUrl(result.board.boardId);
+            setPendingUrlBoardId(null);
+            setShowAdminConsole(false);
           } else {
-            setBoardLoadError('That shared board link could not be opened or link sharing is disabled.');
-            if (boardRefs.length > 0) {
-              setActiveBoardId(boardRefs[0].boardId);
-              setBoardIdInUrl(boardRefs[0].boardId);
-            }
+            // Strictly isolated: visitor must request authorization from the board owner
+            setDeniedBoardId(pendingUrlBoardId);
+            setShowAdminConsole(false);
           }
-          setInitializingBoard(false);
+        } catch (err) {
+          console.error('Failed to resolve shared board:', err);
+          if (mountedRef.current) {
+            setDeniedBoardId(pendingUrlBoardId);
+            setShowAdminConsole(false);
+          }
+        } finally {
+          resolvingRef.current = false;
+          if (mountedRef.current) setInitializingBoard(false);
         }
+        return;
+      }
+
+      if (showAdminConsole) {
         return;
       }
 
@@ -243,47 +349,76 @@ function TrackerWorkspace() {
 
       if (!autoProvisionedRef.current) {
         autoProvisionedRef.current = true;
+        resolvingRef.current = true;
         setInitializingBoard(true);
         try {
-          const newId = await createDefaultBoard(user);
-          if (!cancelled) {
+          const newId = await createDefaultBoard(
+            user,
+            t.defaultBoardTitle,
+            DEFAULT_START_ISO,
+            DEFAULT_DURATION_DAYS,
+            lang === 'es' ? { a: 'Evento A', b: 'Evento B' } : { a: 'Event A', b: 'Event B' }
+          );
+          if (mountedRef.current) {
             setActiveBoardId(newId);
             setBoardIdInUrl(newId);
           }
         } catch (err) {
           console.error('Failed to create default board:', err);
-          if (!cancelled) {
-            setBoardLoadError('Unable to create your initial schedule board.');
+          if (mountedRef.current) {
+            setBoardLoadError(t.errCreateInitialBoard);
           }
         } finally {
-          if (!cancelled) setInitializingBoard(false);
+          resolvingRef.current = false;
+          if (mountedRef.current) setInitializingBoard(false);
         }
       }
     };
 
-    resolve();
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, user, boardRefsLoaded, boardRefs, activeBoardId, pendingUrlBoardId, initializingBoard]);
+    void resolve();
+  }, [
+    authReady,
+    user,
+    boardRefsLoaded,
+    boardRefs,
+    activeBoardId,
+    pendingUrlBoardId,
+    deniedBoardId,
+    showAdminConsole,
+    lang,
+    t.defaultBoardTitle,
+    t.errCreateInitialBoard,
+  ]);
 
-  // Real-time listeners for active board
+  // Real-time listeners for active board (gracefully returns to request screen if access revoked!)
   useEffect(() => {
     if (!authReady || !uid || !activeBoardId) return;
 
     setBoardLoadError(null);
+    setCompletedArchive([]);
+    setInventoryItems([]);
+    setInventoryImages(new Map());
+    setBoardProfileUrl(null);
+    setBoardBannerUrl(null);
     const boardPath = `boards/${activeBoardId}`;
     const unsubBoard = onSnapshot(
       doc(db, boardPath),
       (snap) => {
         if (!snap.exists()) {
           setBoard(null);
-          setBoardLoadError('This board no longer exists.');
+          setBoardLoadError(t.errBoardMissing);
           return;
         }
         setBoard(snap.data() as Board);
       },
       (err) => {
+        const message = err instanceof Error ? err.message : '';
+        if (message.includes('permission-denied') || message.includes('Missing or insufficient')) {
+          setBoard(null);
+          setDeniedBoardId(activeBoardId);
+          setActiveBoardId(null);
+          return;
+        }
         handleFirestoreError(err, OperationType.GET, boardPath);
       }
     );
@@ -297,7 +432,9 @@ function TrackerWorkspace() {
         setSeriesList(list);
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, seriesPath);
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, seriesPath);
+        }
       }
     );
 
@@ -310,7 +447,9 @@ function TrackerWorkspace() {
         setOccurrences(list);
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, occPath);
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, occPath);
+        }
       }
     );
 
@@ -321,7 +460,9 @@ function TrackerWorkspace() {
         setMembers(snap.docs.map((d) => d.data() as BoardMember));
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, membersPath);
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, membersPath);
+        }
       }
     );
 
@@ -332,7 +473,81 @@ function TrackerWorkspace() {
         setLogs(snap.docs.map((d) => d.data() as AuditLog));
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, logsPath);
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, logsPath);
+        }
+      }
+    );
+
+    const archivePath = `boards/${activeBoardId}/completedArchive`;
+    const unsubArchive = onSnapshot(
+      query(collection(db, archivePath), orderBy('archivedAt', 'desc'), limit(200)),
+      (snap) => {
+        setCompletedArchive(snap.docs.map((d) => d.data() as CompletedArchiveItem));
+      },
+      (err) => {
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, archivePath);
+        }
+      }
+    );
+
+    const invPath = `boards/${activeBoardId}/inventory`;
+    const unsubInventory = onSnapshot(
+      query(collection(db, invPath), limit(200)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as InventoryItem);
+        list.sort((a, b) => {
+          const diff = (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0);
+          return diff !== 0 ? diff : a.name.localeCompare(b.name);
+        });
+        setInventoryItems(list);
+      },
+      (err) => {
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, invPath);
+        }
+      }
+    );
+
+    const invImgPath = `boards/${activeBoardId}/inventoryImages`;
+    const unsubInventoryImages = onSnapshot(
+      query(collection(db, invImgPath), limit(200)),
+      (snap) => {
+        const nextMap = new Map<string, string>();
+        for (const d of snap.docs) {
+          const data = d.data() as InventoryImage;
+          if (data.itemId && data.dataUrl) {
+            nextMap.set(data.itemId, data.dataUrl);
+          }
+        }
+        setInventoryImages(nextMap);
+      },
+      (err) => {
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, invImgPath);
+        }
+      }
+    );
+
+    const mediaPath = `boards/${activeBoardId}/media`;
+    const unsubMedia = onSnapshot(
+      query(collection(db, mediaPath), limit(5)),
+      (snap) => {
+        let profile: string | null = null;
+        let banner: string | null = null;
+        for (const d of snap.docs) {
+          const data = d.data() as BoardMedia;
+          if (data.slot === 'profile' && data.dataUrl) profile = data.dataUrl;
+          if (data.slot === 'banner' && data.dataUrl) banner = data.dataUrl;
+        }
+        setBoardProfileUrl(profile);
+        setBoardBannerUrl(banner);
+      },
+      (err) => {
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, mediaPath);
+        }
       }
     );
 
@@ -342,10 +557,60 @@ function TrackerWorkspace() {
       unsubOcc();
       unsubMembers();
       unsubLogs();
+      unsubArchive();
+      unsubInventory();
+      unsubInventoryImages();
+      unsubMedia();
     };
-  }, [authReady, uid, activeBoardId]);
+  }, [authReady, uid, activeBoardId, t.errBoardMissing]);
 
-  // Smart reminder checker (pure client-side over already-synced in-memory occurrences)
+  // Sync one-click email unsubscribe links back into Firestore when the user returns to the board
+  useEffect(() => {
+    if (!authReady || !user || !user.email || !user.emailVerified || !activeBoardId) return;
+    let cancelled = false;
+
+    const syncUnsub = async () => {
+      let hasUnsubParam = false;
+      try {
+        const url = new URL(window.location.href);
+        hasUnsubParam = url.searchParams.get('emailUnsub') === '1';
+      } catch {
+        // ignore URL errors
+      }
+
+      const serverUnsub = await checkEmailUnsubscribedOnServer(user, activeBoardId);
+      if (cancelled) return;
+      if (serverUnsub) {
+        try {
+          await setEmailSubscription(
+            activeBoardId,
+            user.email!,
+            false,
+            user.displayName || ''
+          );
+          if (!cancelled) showToast(t.emailAutoUnsubSyncedToast, 'info');
+        } catch {
+          // non-fatal
+        }
+      }
+      if (hasUnsubParam) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('emailUnsub');
+          window.history.replaceState({}, '', url.toString());
+        } catch {
+          // ignore history errors
+        }
+      }
+    };
+
+    void syncUnsub();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, activeBoardId, showToast, t.emailAutoUnsubSyncedToast]);
+
+  // Smart reminder checker
   useEffect(() => {
     if (!board || seriesList.length === 0 || occurrences.length === 0) return;
 
@@ -360,17 +625,16 @@ function TrackerWorkspace() {
 
         const leadMs = Math.max(0, series.reminderOffsetMinutes) * 60_000;
         const triggerMs = occ.scheduledMs - leadMs;
-        // Fire if inside trigger window (up to 5 minutes after scheduled time)
         if (now >= triggerMs && now <= occ.scheduledMs + 5 * 60_000) {
           notifiedIdsRef.current.add(occ.occurrenceId);
-          const msg = `Reminder: ${series.name} at ${formatTimeShort(occ.scheduledMs)}`;
+          const msg = t.reminderToast(series.name, formatTimeShort(occ.scheduledMs, locale, hour12));
           showToast(msg, 'warning');
           if (alarmMode) playReminderChime();
           if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
             try {
-              new Notification('CadenceGrid Reminder', { body: msg });
+              new Notification('Rastreador de Eventos', { body: msg });
             } catch {
-              // Ignore notification error in restricted iframe contexts
+              // ignore
             }
           }
         }
@@ -380,11 +644,16 @@ function TrackerWorkspace() {
     checkDue();
     const timer = window.setInterval(checkDue, 30_000);
     return () => window.clearInterval(timer);
-  }, [board, seriesList, occurrences, alarmMode, showToast]);
+  }, [board, seriesList, occurrences, alarmMode, showToast, t, locale, hour12]);
 
   const seriesMap = useMemo(
     () => new Map(seriesList.map((s) => [s.seriesId, s])),
     [seriesList]
+  );
+
+  const ownedBoardRefs = useMemo(
+    () => boardRefs.filter((r) => r.role === 'owner'),
+    [boardRefs]
   );
 
   const handleSignIn = async () => {
@@ -393,7 +662,7 @@ function TrackerWorkspace() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in was canceled or blocked.';
+      const msg = err instanceof Error ? err.message : t.signInErrorFallback;
       setAuthError(msg);
     } finally {
       setSigningIn(false);
@@ -404,35 +673,57 @@ function TrackerWorkspace() {
     await signOutUser();
   };
 
+  const handleRetryDeniedBoard = useCallback(async () => {
+    if (!user || !deniedBoardId) return;
+    const result = await joinSharedBoard(user, deniedBoardId);
+    if (result.status === 'allowed') {
+      setDeniedBoardId(null);
+      setPendingUrlBoardId(null);
+      setActiveBoardId(result.board.boardId);
+      setBoardIdInUrl(result.board.boardId);
+    }
+  }, [user, deniedBoardId]);
+
+  const handleGoToOwnBoards = () => {
+    setDeniedBoardId(null);
+    setPendingUrlBoardId(null);
+    setBoardIdInUrl(null);
+    if (isAdmin) {
+      setShowAdminConsole(true);
+    } else if (ownedBoardRefs.length > 0) {
+      setActiveBoardId(ownedBoardRefs[0].boardId);
+      setBoardIdInUrl(ownedBoardRefs[0].boardId);
+    } else {
+      autoProvisionedRef.current = false;
+    }
+  };
+
   const handleToggleAlarmMode = () => {
     setAlarmMode((prev) => {
       const next = !prev;
       try {
         localStorage.setItem('cadencegrid_alarm_mode', next ? '1' : '0');
       } catch {
-        // Ignore storage errors
+        // ignore
       }
       if (next) playReminderChime();
-      showToast(next ? 'Alarm chime enabled' : 'Alarm chime muted', 'info');
+      showToast(next ? t.alarmEnabled : t.alarmMuted, 'info');
       return next;
     });
   };
 
   const handleEnableBrowserAlerts = async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
-      showToast('Browser notifications are not supported in this browser.', 'warning');
+      showToast(t.pushUnsupported, 'warning');
       return;
     }
     try {
       const perm = await Notification.requestPermission();
       setNotifPermission(perm);
-      if (perm === 'granted') {
-        showToast('Browser reminders enabled.', 'success');
-      } else {
-        showToast('Notification permission was denied.', 'warning');
-      }
+      if (perm === 'granted') showToast(t.pushEnabled, 'success');
+      else showToast(t.pushDenied, 'warning');
     } catch {
-      showToast('Could not request notification permission.', 'warning');
+      showToast(t.pushError, 'warning');
     }
   };
 
@@ -440,11 +731,18 @@ function TrackerWorkspace() {
     if (!user || initializingBoard) return;
     setInitializingBoard(true);
     try {
-      const newId = await createDefaultBoard(user, `Schedule ${boardRefs.length + 1}`);
+      const newId = await createDefaultBoard(
+        user,
+        t.numberedBoardTitle(ownedBoardRefs.length + 1),
+        DEFAULT_START_ISO,
+        DEFAULT_DURATION_DAYS,
+        lang === 'es' ? { a: 'Evento A', b: 'Evento B' } : { a: 'Event A', b: 'Event B' }
+      );
       setActiveBoardId(newId);
       setBoardIdInUrl(newId);
+      setShowAdminConsole(false);
       setActiveTab('schedule');
-      showToast('Created new 7-day board with Event A and Event B.', 'success');
+      showToast(t.boardCreatedToast, 'success');
     } finally {
       setInitializingBoard(false);
     }
@@ -482,16 +780,43 @@ function TrackerWorkspace() {
     setSeriesBusy(true);
     try {
       if (editingSeries) {
-        await updateEventSeries(user, board, editingSeries, input);
-        showToast(`Updated "${input.name}".`, 'success');
+        const result = await updateEventSeries(user, board, editingSeries, input);
+        if (result.shiftedBoard) {
+          showToast(t.seriesShiftedToast(input.name, result.archivedCount), 'success');
+        } else if (result.archivedCount > 0) {
+          showToast(t.seriesRescheduledSavedToast(input.name, result.archivedCount), 'success');
+        } else {
+          showToast(t.seriesUpdatedToast(input.name), 'success');
+        }
       } else {
         await createEventSeries(user, board, input);
-        showToast(`Added "${input.name}" to the grid.`, 'success');
+        showToast(t.seriesAddedToast(input.name), 'success');
       }
       setSeriesModalOpen(false);
       setEditingSeries(null);
     } finally {
       setSeriesBusy(false);
+    }
+  };
+
+  const handleRemoveArchiveItem = async (archiveId: string) => {
+    if (!board) return;
+    await deleteCompletedArchiveItem(board.boardId, archiveId);
+    showToast(t.archivedRemovedToast, 'info');
+  };
+
+  const handleConfirmClearArchive = async () => {
+    if (!board || completedArchive.length === 0) {
+      setConfirmClearArchive(false);
+      return;
+    }
+    setClearArchiveBusy(true);
+    try {
+      await clearCompletedArchive(board.boardId, completedArchive);
+      setConfirmClearArchive(false);
+      showToast(t.archiveClearedToast, 'info');
+    } finally {
+      setClearArchiveBusy(false);
     }
   };
 
@@ -502,7 +827,7 @@ function TrackerWorkspace() {
       const name = deletingSeries.name;
       await deleteEventSeries(user, board.boardId, deletingSeries);
       setDeletingSeries(null);
-      showToast(`Deleted "${name}" and its occurrences.`, 'info');
+      showToast(t.seriesDeletedToast(name), 'info');
     } finally {
       setDeleteSeriesBusy(false);
     }
@@ -517,9 +842,9 @@ function TrackerWorkspace() {
     if (!user || !board) return;
     setSettingsBusy(true);
     try {
-      await updateBoardSettings(user, board, updates);
+      const result = await updateBoardSettings(user, board, updates);
       setSettingsOpen(false);
-      showToast('Board settings saved.', 'success');
+      showToast(result.shiftedBoard ? t.boardShiftedToast : t.settingsSavedToast, 'success');
     } finally {
       setSettingsBusy(false);
     }
@@ -530,7 +855,7 @@ function TrackerWorkspace() {
     setSettingsBusy(true);
     try {
       await removeBoardMember(board.boardId, memberUid);
-      showToast('Removed collaborator access.', 'info');
+      showToast(t.memberRemovedToast, 'info');
     } finally {
       setSettingsBusy(false);
     }
@@ -553,7 +878,7 @@ function TrackerWorkspace() {
         setBoardIdInUrl(null);
         autoProvisionedRef.current = false;
       }
-      showToast('Board deleted.', 'info');
+      showToast(t.boardDeletedToast, 'info');
     } finally {
       setDeleteBoardBusy(false);
     }
@@ -564,7 +889,7 @@ function TrackerWorkspace() {
     const shareUrl = `${window.location.origin}${window.location.pathname}?boardId=${encodeURIComponent(board.boardId)}`;
     try {
       await navigator.clipboard.writeText(shareUrl);
-      showToast('Shareable board link copied to clipboard.', 'success');
+      showToast(t.shareCopiedToast, 'success');
     } catch {
       setSettingsOpen(true);
     }
@@ -579,13 +904,89 @@ function TrackerWorkspace() {
       `${safeFileName(board.title)}-${safeFileName(suffix)}.ics`,
       'text/calendar;charset=utf-8'
     );
-    showToast('Calendar .ics file downloaded.', 'success');
+    showToast(t.icsDownloadedToast, 'success');
+  };
+
+  const handleSaveInventoryItem = async (input: InventoryItemFormInput) => {
+    if (!user || !board) return;
+    setInventoryModalBusy(true);
+    try {
+      if (editingInventoryItem) {
+        await updateInventoryItem(user, board.boardId, editingInventoryItem, input);
+        showToast(t.inventoryUpdatedToast(input.name), 'success');
+      } else {
+        await createInventoryItem(user, board.boardId, input);
+        showToast(t.inventoryCreatedToast(input.name), 'success');
+      }
+      setInventoryModalOpen(false);
+      setEditingInventoryItem(null);
+    } finally {
+      setInventoryModalBusy(false);
+    }
+  };
+
+  const handleAdjustInventoryCounter = async (
+    item: InventoryItem,
+    field: 'quantity' | 'totalNeeded' | 'used' | 'pending',
+    nextVal: number
+  ) => {
+    if (!user || !board) return;
+    setInventoryBusyIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.itemId);
+      return next;
+    });
+    try {
+      await adjustInventoryCounter(user, board.boardId, item, field, nextVal);
+    } finally {
+      setInventoryBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.itemId);
+        return next;
+      });
+    }
+  };
+
+  const handleConfirmDeleteInventoryItem = async () => {
+    if (!user || !board || !deletingInventoryItem) return;
+    setDeleteInventoryBusy(true);
+    try {
+      const name = deletingInventoryItem.name;
+      await deleteInventoryItem(user, board.boardId, deletingInventoryItem);
+      setDeletingInventoryItem(null);
+      showToast(t.inventoryDeletedToast(name), 'info');
+    } finally {
+      setDeleteInventoryBusy(false);
+    }
+  };
+
+  const handleSeedDefaultInventory = async () => {
+    if (!user || !board || seedingInventory) return;
+    setSeedingInventory(true);
+    try {
+      await seedDefaultInventoryItems(user, board.boardId);
+      showToast(t.inventorySeededToast, 'success');
+    } finally {
+      setSeedingInventory(false);
+    }
+  };
+
+  const handleUploadBoardMedia = async (slot: BoardMediaSlot, dataUrl: string) => {
+    if (!user || !board) return;
+    await saveBoardMedia(user, board.boardId, slot, dataUrl);
+    showToast(t.boardMediaSavedToast, 'success');
+  };
+
+  const handleRemoveBoardMedia = async (slot: BoardMediaSlot) => {
+    if (!board) return;
+    await deleteBoardMedia(board.boardId, slot);
+    showToast(t.boardMediaRemovedToast, 'info');
   };
 
   if (!authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <p className="text-sm text-slate-500">Loading CadenceGrid...</p>
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <p className="text-sm text-slate-500 dark:text-slate-400">{t.loadingApp}</p>
       </div>
     );
   }
@@ -601,20 +1002,81 @@ function TrackerWorkspace() {
     );
   }
 
+  if (deniedBoardId) {
+    return (
+      <AccessRequestCard
+        user={user}
+        boardId={deniedBoardId}
+        onApproved={handleRetryDeniedBoard}
+        onGoToOwnBoards={handleGoToOwnBoards}
+        onSignOut={handleSignOut}
+        onNotify={showToast}
+      />
+    );
+  }
+
+  if (isAdmin && showAdminConsole) {
+    return (
+      <>
+        <AdminAccessScreen
+          user={user}
+          ownedBoardRefs={ownedBoardRefs}
+          onEnterWorkspace={(boardId) => {
+            setShowAdminConsole(false);
+            if (boardId) {
+              setActiveBoardId(boardId);
+              setBoardIdInUrl(boardId);
+            }
+          }}
+          onCreateBoard={handleCreateNewBoard}
+          onSignOut={handleSignOut}
+          onNotify={showToast}
+        />
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`no-print fixed right-4 bottom-6 z-50 flex max-w-sm items-center gap-3 rounded-lg border px-4 py-2.5 text-sm shadow-sm ${
+              toast.tone === 'warning'
+                ? 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 text-amber-900 dark:text-amber-200'
+                : toast.tone === 'success'
+                ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-200'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <span className="flex-1">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label={t.dismissNotice}
+              className="text-current opacity-60 hover:opacity-100 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50">
+    <div className="flex min-h-screen flex-col bg-slate-50 dark:bg-slate-950 transition-colors duration-200">
       {/* Top Bar Contract: Brand | Nav Links | 1 Primary Action */}
-      <header className="no-print border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6">
-          <span className="text-lg font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            CadenceGrid
+      <header className="no-print border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6">
+          <span className="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+            {t.appName}
           </span>
 
-          <nav aria-label="Workspace views" className="flex items-center gap-6">
+          <nav
+            aria-label="Workspace views"
+            className="flex min-w-0 items-center gap-4 sm:gap-6 overflow-x-auto"
+          >
             {([
-              ['schedule', 'Schedule'],
-              ['analytics', 'Analytics'],
-              ['activity', 'Activity'],
+              ['schedule', t.tabSchedule],
+              ['inventory', t.tabInventory],
+              ['analytics', t.tabAnalytics],
+              ['activity', t.tabActivity],
             ] as [ActiveTab, string][]).map(([key, label]) => (
               <button
                 key={key}
@@ -622,31 +1084,47 @@ function TrackerWorkspace() {
                 onClick={() => setActiveTab(key)}
                 className={`relative h-16 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === key
-                    ? 'text-slate-900'
-                    : 'text-slate-500 hover:text-slate-900'
+                    ? 'text-slate-900 dark:text-slate-100'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 {label}
                 {activeTab === key && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-slate-900" />
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-slate-900 dark:bg-slate-100" />
                 )}
               </button>
             ))}
           </nav>
 
-          <button
-            type="button"
-            disabled={!board}
-            onClick={() => {
-              setEditingSeries(null);
-              setSeriesModalOpen(true);
-            }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">New Series</span>
-            <span className="sm:hidden">New</span>
-          </button>
+          {activeTab === 'inventory' ? (
+            <button
+              type="button"
+              disabled={!board}
+              onClick={() => {
+                setEditingInventoryItem(null);
+                setInventoryModalOpen(true);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-3.5 text-sm font-medium text-white dark:text-slate-900 transition-colors hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">{t.newItem}</span>
+              <span className="sm:hidden">{t.newItemShort}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!board}
+              onClick={() => {
+                setEditingSeries(null);
+                setSeriesModalOpen(true);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-3.5 text-sm font-medium text-white dark:text-slate-900 transition-colors hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">{t.newSeries}</span>
+              <span className="sm:hidden">{t.newSeriesShort}</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -655,23 +1133,60 @@ function TrackerWorkspace() {
         {/* Print Header */}
         {board && (
           <div className="print-only mb-6 border-b border-slate-300 pb-3">
-            <h1 className="text-xl font-semibold text-slate-900">{board.title} — Schedule Summary</h1>
+            <h1 className="text-xl font-semibold text-slate-900">
+              {board.title} — {t.summarySuffix}
+            </h1>
             <p className="text-sm text-slate-600">
-              {formatBoardWindowLabel(board.startDateIso, board.durationDays)} · {board.durationDays} days
+              {formatBoardWindowLabel(board.startDateIso, board.durationDays, locale)} · {board.durationDays} {t.days}
             </p>
           </div>
         )}
 
+        {/* Board Banner Image */}
+        {board && boardBannerUrl && (
+          <div className="no-print relative mb-5">
+            <div className="h-32 sm:h-44 w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
+              <img
+                src={boardBannerUrl}
+                alt={t.boardBannerAlt(board.title)}
+                className="h-full w-full object-cover"
+              />
+            </div>
+            {boardProfileUrl && (
+              <div className="absolute -bottom-5 left-4 h-14 w-14 sm:h-16 sm:w-16 overflow-hidden rounded-xl border-2 border-slate-50 dark:border-slate-950 bg-white dark:bg-slate-900 shadow-sm">
+                <img
+                  src={boardProfileUrl}
+                  alt={t.boardProfileAlt(board.title)}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Workspace Sub-Toolbar */}
-        <div className="no-print mb-6 flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-center lg:justify-between">
+        <div
+          className={`no-print mb-6 flex flex-col gap-4 border-b border-slate-200 dark:border-slate-800 pb-5 xl:flex-row xl:items-center xl:justify-between ${
+            board && boardBannerUrl && boardProfileUrl ? 'pt-3' : ''
+          }`}
+        >
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
+              {board && !boardBannerUrl && boardProfileUrl && (
+                <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <img
+                    src={boardProfileUrl}
+                    alt={t.boardProfileAlt(board.title)}
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+              )}
               {boardRefs.length > 0 ? (
                 <select
-                  aria-label="Select schedule board"
+                  aria-label={t.selectBoardLabel}
                   value={activeBoardId ?? ''}
                   onChange={(e) => handleSwitchBoard(e.target.value)}
-                  className="max-w-[260px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-base font-semibold text-slate-900 focus:border-slate-900 focus:outline-none cursor-pointer"
+                  className="max-w-[260px] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-base font-semibold text-slate-900 dark:text-slate-100 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none cursor-pointer"
                 >
                   {boardRefs.map((ref) => (
                     <option key={ref.boardId} value={ref.boardId}>
@@ -680,125 +1195,253 @@ function TrackerWorkspace() {
                   ))}
                 </select>
               ) : (
-                <h1 className="text-lg font-semibold text-slate-900">
-                  {board?.title ?? 'Preparing your board...'}
+                <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {board?.title ?? t.preparingBoard}
                 </h1>
               )}
               <button
                 type="button"
                 onClick={handleCreateNewBoard}
                 disabled={initializingBoard}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
-                New Board
+                {t.newBoard}
               </button>
             </div>
             {board && (
-              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 tabular-nums">
-                <span>{formatBoardWindowLabel(board.startDateIso, board.durationDays)}</span>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <span>{formatBoardWindowLabel(board.startDateIso, board.durationDays, locale)}</span>
                 <span aria-hidden="true">·</span>
-                <span>{board.durationDays} days ({board.durationDays * 24}h)</span>
+                <span>
+                  {board.durationDays} {board.durationDays === 1 ? t.daySingular : t.days} ({board.durationDays * 24}h)
+                </span>
                 <span aria-hidden="true">·</span>
-                <span>{members.length} {members.length === 1 ? 'member' : 'members'}</span>
+                <span>
+                  {members.length} {t.memberWord(members.length)}
+                </span>
                 <span aria-hidden="true">·</span>
-                <span>Link sharing {board.shareEnabled ? 'on' : 'off'}</span>
+                <span>{board.shareEnabled ? t.linkSharingOn : t.linkSharingOff}</span>
               </p>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Admin Access Console Button (gabrielrengifo211@gmail.com only) */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowAdminConsole(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-900 dark:border-slate-200 bg-slate-900 dark:bg-slate-100 px-3 text-xs font-medium text-white dark:text-slate-900 transition-colors hover:bg-slate-800 dark:hover:bg-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {t.accessConsoleBtn}
+              </button>
+            )}
+
+            {/* Language Switcher */}
+            <div
+              role="group"
+              aria-label={t.languageLabel}
+              className="inline-flex h-9 items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => setLang('es')}
+                className={`h-7.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  lang === 'es'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                ES
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                className={`h-7.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  lang === 'en'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+
+            {/* 12h / 24h Time Format Switcher */}
+            <div
+              role="group"
+              aria-label={t.timeFormatLabel}
+              className="inline-flex h-9 items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5 tabular-nums"
+            >
+              <button
+                type="button"
+                onClick={() => setTimeFormat('12h')}
+                aria-pressed={timeFormat === '12h'}
+                className={`h-7.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  timeFormat === '12h'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {t.timeFormat12h}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTimeFormat('24h')}
+                aria-pressed={timeFormat === '24h'}
+                className={`h-7.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  timeFormat === '24h'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {t.timeFormat24h}
+              </button>
+            </div>
+
+            {/* Theme Switcher */}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? t.switchToLight : t.switchToDark}
+              aria-label={theme === 'dark' ? t.switchToLight : t.switchToDark}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{theme === 'dark' ? t.themeLight : t.themeDark}</span>
+            </button>
+
             {notifPermission !== 'granted' && notifPermission !== 'unsupported' ? (
               <button
                 type="button"
                 onClick={handleEnableBrowserAlerts}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Bell className="h-3.5 w-3.5" />
-                Enable Alerts
+                {t.enableAlerts}
               </button>
             ) : (
-              <span className="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
+              <span className="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
                 {notifPermission === 'granted' ? (
-                  <Bell className="h-3.5 w-3.5 text-slate-700" />
+                  <Bell className="h-3.5 w-3.5 text-slate-700 dark:text-slate-300" />
                 ) : (
-                  <BellOff className="h-3.5 w-3.5 text-slate-400" />
+                  <BellOff className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
                 )}
-                {notifPermission === 'granted' ? 'Alerts on' : 'No browser push'}
+                {notifPermission === 'granted' ? t.alertsOn : t.noBrowserPush}
               </span>
             )}
 
             <button
               type="button"
               onClick={handleToggleAlarmMode}
-              title={alarmMode ? 'Mute reminder chime' : 'Enable reminder chime'}
+              title={alarmMode ? t.chimeMuteTitle : t.chimeEnableTitle}
               className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 alarmMode
-                  ? 'border-slate-900 bg-slate-900 text-white'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
               {alarmMode ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-              Chime {alarmMode ? 'On' : 'Off'}
+              {alarmMode ? t.chimeOn : t.chimeOff}
             </button>
 
             <button
               type="button"
               disabled={!board}
               onClick={handleCopyShareLink}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Share2 className="h-3.5 w-3.5" />
-              Share Link
+              {t.shareLink}
             </button>
+
+            {board && board.ownerId !== user.uid && (
+              <button
+                type="button"
+                onClick={() => setContactOwnerOpen(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                {t.contactOwnerBtn}
+              </button>
+            )}
 
             <button
               type="button"
               disabled={!board}
               onClick={() => setSettingsOpen(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Settings2 className="h-3.5 w-3.5" />
-              Settings
+              {t.settings}
             </button>
 
             <button
               type="button"
               onClick={handleSignOut}
-              title={`Sign out (${user.displayName || user.email || 'Google user'})`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+              title={`${t.signOut} (${user.displayName || user.email || 'Google'})`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-600 dark:text-slate-400 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Sign out
+              {t.signOut}
             </button>
           </div>
         </div>
 
         {boardLoadError && (
-          <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <div className="mb-5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
             {boardLoadError}
           </div>
         )}
 
         {!board ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
-            {Array.from({ length: 7 }).map((_, i) => (
-              <div key={i} className="h-72 rounded-xl border border-slate-200 bg-white p-4 animate-pulse">
-                <div className="h-4 w-16 rounded bg-slate-100" />
-                <div className="mt-2 h-3 w-24 rounded bg-slate-100" />
-                <div className="mt-4 space-y-2.5">
-                  <div className="h-12 rounded-lg bg-slate-100" />
-                  <div className="h-12 rounded-lg bg-slate-100" />
-                  <div className="h-12 rounded-lg bg-slate-100" />
-                </div>
+          boardLoadError && !initializingBoard ? (
+            <div className="mx-auto max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center">
+              <p className="text-sm text-slate-700 dark:text-slate-300">{boardLoadError}</p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleGoToOwnBoards}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {t.goToMyWorkspaceBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateNewBoard}
+                  disabled={initializingBoard}
+                  className="rounded-lg bg-slate-900 dark:bg-slate-100 px-4 py-2 text-sm font-medium text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-60 cursor-pointer"
+                >
+                  {t.newBoard}
+                </button>
               </div>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+              {Array.from({ length: 7 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-72 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 animate-pulse"
+                >
+                  <div className="h-4 w-16 rounded bg-slate-100 dark:bg-slate-800" />
+                  <div className="mt-2 h-3 w-24 rounded bg-slate-100 dark:bg-slate-800" />
+                  <div className="mt-4 space-y-2.5">
+                    <div className="h-12 rounded-lg bg-slate-100 dark:bg-slate-800" />
+                    <div className="h-12 rounded-lg bg-slate-100 dark:bg-slate-800" />
+                    <div className="h-12 rounded-lg bg-slate-100 dark:bg-slate-800" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
         ) : activeTab === 'schedule' ? (
           <CalendarGrid
             board={board}
             seriesList={seriesList}
             occurrences={occurrences}
+            completedArchive={completedArchive}
             togglingIds={togglingIds}
             onToggleOccurrence={handleToggleOccurrence}
             onEditSeries={(s) => {
@@ -811,6 +1454,26 @@ function TrackerWorkspace() {
               setEditingSeries(null);
               setSeriesModalOpen(true);
             }}
+            onRemoveArchiveItem={handleRemoveArchiveItem}
+            onClearArchive={() => setConfirmClearArchive(true)}
+          />
+        ) : activeTab === 'inventory' ? (
+          <InventoryView
+            items={inventoryItems}
+            imagesMap={inventoryImages}
+            busyIds={inventoryBusyIds}
+            seeding={seedingInventory}
+            onAdjustCounter={handleAdjustInventoryCounter}
+            onNewItem={() => {
+              setEditingInventoryItem(null);
+              setInventoryModalOpen(true);
+            }}
+            onEditItem={(item) => {
+              setEditingInventoryItem(item);
+              setInventoryModalOpen(true);
+            }}
+            onDeleteItem={(item) => setDeletingInventoryItem(item)}
+            onSeedDefaults={handleSeedDefaultInventory}
           />
         ) : activeTab === 'analytics' ? (
           <AnalyticsView
@@ -841,28 +1504,70 @@ function TrackerWorkspace() {
             onSubmit={handleSaveSeries}
           />
 
+          <InventoryItemModal
+            open={inventoryModalOpen}
+            editingItem={editingInventoryItem}
+            existingImageUrl={
+              editingInventoryItem
+                ? inventoryImages.get(editingInventoryItem.itemId) ?? null
+                : null
+            }
+            busy={inventoryModalBusy}
+            onClose={() => {
+              setInventoryModalOpen(false);
+              setEditingInventoryItem(null);
+            }}
+            onSubmit={handleSaveInventoryItem}
+          />
+
           <BoardSettingsModal
             open={settingsOpen}
+            user={user}
             board={board}
             members={members}
-            currentUserId={user.uid}
+            seriesList={seriesList}
+            occurrences={occurrences}
+            profileImageUrl={boardProfileUrl}
+            bannerImageUrl={boardBannerUrl}
             busy={settingsBusy}
             onClose={() => setSettingsOpen(false)}
             onSave={handleSaveBoardSettings}
+            onUploadMedia={handleUploadBoardMedia}
+            onRemoveMedia={handleRemoveBoardMedia}
             onRemoveMember={handleRemoveMember}
             onRequestDeleteBoard={() => {
               setSettingsOpen(false);
               setConfirmDeleteBoard(true);
             }}
+            onNotify={showToast}
+          />
+
+          <ContactOwnerModal
+            open={contactOwnerOpen}
+            user={user}
+            board={board}
+            onClose={() => setContactOwnerOpen(false)}
+            onNotify={showToast}
           />
         </>
       )}
 
       <ConfirmModal
+        open={deletingInventoryItem !== null}
+        title={t.inventoryDeleteTitle(deletingInventoryItem?.name ?? '')}
+        description={t.inventoryDeleteDesc}
+        confirmLabel={t.inventoryDeleteConfirm}
+        destructive
+        busy={deleteInventoryBusy}
+        onConfirm={handleConfirmDeleteInventoryItem}
+        onCancel={() => setDeletingInventoryItem(null)}
+      />
+
+      <ConfirmModal
         open={deletingSeries !== null}
-        title={`Delete "${deletingSeries?.name ?? ''}"?`}
-        description="This permanently removes the event series and cascade-deletes all of its scheduled occurrence cells from this board. An entry will be recorded in the activity log."
-        confirmLabel="Delete Series"
+        title={t.deleteSeriesTitle(deletingSeries?.name ?? '')}
+        description={t.deleteSeriesDesc}
+        confirmLabel={t.deleteSeriesConfirm}
         destructive
         busy={deleteSeriesBusy}
         onConfirm={handleConfirmDeleteSeries}
@@ -871,13 +1576,24 @@ function TrackerWorkspace() {
 
       <ConfirmModal
         open={confirmDeleteBoard}
-        title={`Delete board "${board?.title ?? ''}"?`}
-        description="This permanently deletes the board, its series, and all scheduled occurrences for all collaborators."
-        confirmLabel="Delete Board"
+        title={t.deleteBoardTitle(board?.title ?? '')}
+        description={t.deleteBoardDesc}
+        confirmLabel={t.deleteBoardConfirm}
         destructive
         busy={deleteBoardBusy}
         onConfirm={handleConfirmDeleteBoard}
         onCancel={() => setConfirmDeleteBoard(false)}
+      />
+
+      <ConfirmModal
+        open={confirmClearArchive}
+        title={t.clearArchiveConfirmTitle}
+        description={t.clearArchiveConfirmDesc}
+        confirmLabel={t.clearArchiveConfirmBtn}
+        destructive
+        busy={clearArchiveBusy}
+        onConfirm={handleConfirmClearArchive}
+        onCancel={() => setConfirmClearArchive(false)}
       />
 
       {/* Toast Notification */}
@@ -887,17 +1603,17 @@ function TrackerWorkspace() {
           aria-live="polite"
           className={`no-print fixed right-4 bottom-20 z-50 flex max-w-sm items-center gap-3 rounded-lg border px-4 py-2.5 text-sm shadow-sm ${
             toast.tone === 'warning'
-              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              ? 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 text-amber-900 dark:text-amber-200'
               : toast.tone === 'success'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-slate-200 bg-white text-slate-800'
+              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-200'
+              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100'
           }`}
         >
           <span className="flex-1">{toast.message}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            aria-label="Dismiss notification"
+            aria-label={t.dismissNotice}
             className="text-current opacity-60 hover:opacity-100 cursor-pointer"
           >
             <X className="h-4 w-4" />

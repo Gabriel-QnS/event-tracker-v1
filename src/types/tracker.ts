@@ -1,11 +1,20 @@
 import type { Timestamp } from 'firebase/firestore';
 
 /**
+ * Admin owner email for the special access authorization console.
+ * Strictly grants management over admin-owned boards and the global pre-approved list;
+ * other users' private boards remain completely isolated.
+ */
+export const ADMIN_EMAIL = 'gabrielrengifo211@gmail.com';
+
+/**
  * Validation constants synced verbatim with firebase-blueprint.json & firestore.rules.
  */
 export const SCHEMA_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   ID_MAX: 128,
+  EMAIL_PATTERN: /^[^/\s]+@[^/\s]+\.[^/\s]+$/,
+  EMAIL_MAX: 128,
   DISPLAY_NAME_MAX: 80,
   BOARD_TITLE_MAX: 80,
   SERIES_NAME_MAX: 60,
@@ -19,6 +28,14 @@ export const SCHEMA_LIMITS = {
   REMINDER_OFFSET_MIN: 0,
   REMINDER_OFFSET_MAX: 180,
   MAX_OCCURRENCES_PER_SERIES: 250,
+  INVENTORY_NAME_MAX: 80,
+  INVENTORY_UNIT_MAX: 30,
+  INVENTORY_CATEGORY_MAX: 40,
+  INVENTORY_NOTES_MAX: 300,
+  INVENTORY_QTY_MAX: 999999,
+  ITEM_IMAGE_MAX_LEN: 180000,
+  BOARD_MEDIA_MAX_LEN: 240000,
+  IMAGE_DATA_URL_PATTERN: /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/,
 } as const;
 
 export const DEFAULT_START_ISO = '2026-12-19T00:00:00';
@@ -43,7 +60,15 @@ export type AuditAction =
   | 'series_updated'
   | 'series_deleted'
   | 'occurrence_completed'
-  | 'occurrence_unchecked';
+  | 'occurrence_unchecked'
+  | 'member_authorized'
+  | 'member_revoked'
+  | 'access_denied'
+  | 'inventory_created'
+  | 'inventory_updated'
+  | 'inventory_deleted'
+  | 'email_reminder_sent'
+  | 'owner_message_sent';
 
 export interface BoardRef {
   boardId: string;
@@ -62,6 +87,29 @@ export interface Board {
   durationDays: number;
   shareEnabled: boolean;
   createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface AuthorizedEmail {
+  email: string;
+  label?: string;
+  authorizedByUid: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface GlobalAuthorizedEmail {
+  email: string;
+  label?: string;
+  addedByUid: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface AccessRequest {
+  uid: string;
+  email: string;
+  displayName: string;
+  status: 'pending' | 'approved' | 'denied';
+  requestedAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
 
@@ -117,6 +165,23 @@ export interface AuditLog {
   createdAt?: Timestamp | null;
 }
 
+export interface CompletedArchiveItem {
+  archiveId: string;
+  boardId: string;
+  seriesId: string;
+  seriesName: string;
+  seriesColor: string;
+  originalScheduledAtIso: string;
+  originalScheduledMs: number;
+  originalDayNumber: number;
+  completedAtMs: number;
+  completedByUid: string;
+  completedByName: string;
+  archivedByUid: string;
+  archivedAt?: Timestamp | null;
+  reason: string;
+}
+
 export interface SeriesFormInput {
   name: string;
   intervalHours: number;
@@ -125,6 +190,7 @@ export interface SeriesFormInput {
   colorHex: string;
   reminderEnabled: boolean;
   reminderOffsetMinutes: number;
+  shiftEntireBoard?: boolean;
 }
 
 export interface DayBucket {
@@ -155,4 +221,88 @@ export interface SeriesAnalytics {
   currentStreak: number;
   bestStreak: number;
   dailyStats: SeriesDailyStat[];
+}
+
+export type BoardMediaSlot = 'profile' | 'banner';
+
+export interface BoardMedia {
+  slot: BoardMediaSlot;
+  boardId: string;
+  dataUrl: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface InventoryItem {
+  itemId: string;
+  boardId: string;
+  name: string;
+  quantity: number;
+  totalNeeded?: number;
+  used?: number;
+  pending: number;
+  unit?: string;
+  category?: string;
+  minStock?: number;
+  notes?: string;
+  hasImage: boolean;
+  createdByUid: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export function computeInventoryMissing(item: {
+  quantity: number;
+  totalNeeded?: number;
+  used?: number;
+}): number {
+  const needed = Math.max(0, Number(item.totalNeeded ?? 0) || 0);
+  const inStock = Math.max(0, Number(item.quantity) || 0);
+  const used = Math.max(0, Number(item.used ?? 0) || 0);
+  return Math.max(0, needed - (inStock + used));
+}
+
+export interface InventoryImage {
+  itemId: string;
+  boardId: string;
+  dataUrl: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface InventoryItemFormInput {
+  name: string;
+  quantity: number;
+  totalNeeded: number;
+  used: number;
+  pending: number;
+  unit?: string;
+  category?: string;
+  minStock?: number | null;
+  notes?: string;
+  imageDataUrl?: string | null;
+  imageChanged?: boolean;
+}
+
+export interface EmailSubscription {
+  email: string;
+  boardId: string;
+  displayName?: string;
+  subscribed: boolean;
+  lastSentAtMs?: number;
+  updatedAt?: Timestamp | null;
+}
+
+export interface OwnerMessage {
+  senderUid: string;
+  boardId: string;
+  senderEmail: string;
+  senderName: string;
+  subject: string;
+  body: string;
+  deliveryStatus: 'sent' | 'saved_only';
+  sentAtMs: number;
+  sentAt?: Timestamp | null;
 }

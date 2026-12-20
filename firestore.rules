@@ -19,6 +19,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && userEmail() == 'gabrielrengifo211@gmail.com';
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -31,12 +39,23 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmail(val) {
+      return val is string && val.size() >= 5 && val.size() <= 128 && val.matches('^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$');
+    }
+
     function isIsoDateTimeLocal(val) {
       return val is string && val.size() >= 16 && val.size() <= 19 && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$');
     }
 
     function isHexColor(val) {
       return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isSafeImageDataUrl(val, maxLen) {
+      return val is string
+        && val.size() >= 30
+        && val.size() <= maxLen
+        && val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$');
     }
 
     function isOwner(userId) {
@@ -49,13 +68,17 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/boards/$(boardId)).data.ownerId == request.auth.uid;
     }
 
+    function isAuthorizedByEmail(boardId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/boards/$(boardId)/authorizedEmails/$(userEmail()));
+    }
+
     function canAccessBoard(boardId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/boards/$(boardId))
         && (
           get(/databases/$(database)/documents/boards/$(boardId)).data.ownerId == request.auth.uid ||
-          get(/databases/$(database)/documents/boards/$(boardId)).data.shareEnabled == true ||
-          exists(/databases/$(database)/documents/boards/$(boardId)/members/$(request.auth.uid))
+          isAuthorizedByEmail(boardId)
         );
     }
 
@@ -83,6 +106,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGlobalAuthorized(data, emailDocId) {
+      return data.keys().hasAll(['email', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['email', 'label', 'addedByUid', 'createdAt'])
+        && data.email == emailDocId
+        && isValidEmail(data.email)
+        && (!('label' in data) || (data.label is string && data.label.size() <= 80))
+        && data.addedByUid == request.auth.uid
+        && isValidId(data.addedByUid)
+        && data.createdAt is timestamp;
+    }
+
     function isValidBoard(data, boardId) {
       return data.keys().hasAll([
           'boardId', 'title', 'ownerId', 'createdByName',
@@ -103,6 +137,29 @@ service cloud.firestore {
         && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 31
         && data.shareEnabled is bool
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthorizedEmail(data, emailDocId) {
+      return data.keys().hasAll(['email', 'authorizedByUid', 'createdAt'])
+        && data.keys().hasOnly(['email', 'label', 'authorizedByUid', 'createdAt'])
+        && data.email == emailDocId
+        && isValidEmail(data.email)
+        && (!('label' in data) || (data.label is string && data.label.size() <= 80))
+        && data.authorizedByUid == request.auth.uid
+        && isValidId(data.authorizedByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAccessRequest(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'status', 'requestedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'status', 'requestedAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.status in ['pending', 'approved', 'denied']
+        && data.requestedAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -198,7 +255,10 @@ service cloud.firestore {
         && data.action in [
           'board_created', 'board_updated',
           'series_created', 'series_renamed', 'series_updated', 'series_deleted',
-          'occurrence_completed', 'occurrence_unchecked'
+          'occurrence_completed', 'occurrence_unchecked',
+          'member_authorized', 'member_revoked', 'access_denied',
+          'inventory_created', 'inventory_updated', 'inventory_deleted',
+          'email_reminder_sent', 'owner_message_sent'
         ]
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
         && (!('seriesId' in data) || isValidId(data.seriesId))
@@ -207,6 +267,131 @@ service cloud.firestore {
         && isValidId(data.actorUid)
         && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
         && data.createdAt == request.time;
+    }
+
+    function isValidCompletedArchive(data, boardId, archiveId) {
+      return data.keys().hasAll([
+          'archiveId', 'boardId', 'seriesId', 'seriesName', 'seriesColor',
+          'originalScheduledAtIso', 'originalScheduledMs', 'originalDayNumber',
+          'completedAtMs', 'completedByUid', 'completedByName',
+          'archivedByUid', 'archivedAt', 'reason'
+        ])
+        && data.keys().hasOnly([
+          'archiveId', 'boardId', 'seriesId', 'seriesName', 'seriesColor',
+          'originalScheduledAtIso', 'originalScheduledMs', 'originalDayNumber',
+          'completedAtMs', 'completedByUid', 'completedByName',
+          'archivedByUid', 'archivedAt', 'reason'
+        ])
+        && data.archiveId == archiveId
+        && isValidId(data.archiveId)
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && isValidId(data.seriesId)
+        && data.seriesName is string && data.seriesName.size() >= 1 && data.seriesName.size() <= 60
+        && isHexColor(data.seriesColor)
+        && isIsoDateTimeLocal(data.originalScheduledAtIso)
+        && data.originalScheduledMs is int && data.originalScheduledMs > 0
+        && data.originalDayNumber is int && data.originalDayNumber >= 1 && data.originalDayNumber <= 31
+        && data.completedAtMs is int && data.completedAtMs > 0
+        && isValidId(data.completedByUid)
+        && data.completedByName is string && data.completedByName.size() >= 1 && data.completedByName.size() <= 80
+        && data.archivedByUid == request.auth.uid
+        && isValidId(data.archivedByUid)
+        && data.archivedAt == request.time
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120;
+    }
+
+    function isValidInventoryItem(data, boardId, itemId) {
+      return data.keys().hasAll([
+          'itemId', 'boardId', 'name', 'quantity', 'pending', 'hasImage',
+          'createdByUid', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'itemId', 'boardId', 'name', 'quantity', 'totalNeeded', 'used', 'pending',
+          'unit', 'category', 'minStock', 'notes', 'hasImage',
+          'createdByUid', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.itemId == itemId
+        && isValidId(data.itemId)
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.quantity is int && data.quantity >= 0 && data.quantity <= 999999
+        && (!('totalNeeded' in data) || (data.totalNeeded is int && data.totalNeeded >= 0 && data.totalNeeded <= 999999))
+        && (!('used' in data) || (data.used is int && data.used >= 0 && data.used <= 999999))
+        && data.pending is int && data.pending >= 0 && data.pending <= 999999
+        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 30))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 40))
+        && (!('minStock' in data) || (data.minStock is int && data.minStock >= 0 && data.minStock <= 999999))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.hasImage is bool
+        && isValidId(data.createdByUid)
+        && data.updatedByUid == request.auth.uid
+        && isValidId(data.updatedByUid)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryImage(data, boardId, itemId) {
+      return data.keys().hasAll(['itemId', 'boardId', 'dataUrl', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['itemId', 'boardId', 'dataUrl', 'updatedByUid', 'updatedAt'])
+        && data.itemId == itemId
+        && isValidId(data.itemId)
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && isSafeImageDataUrl(data.dataUrl, 180000)
+        && data.updatedByUid == request.auth.uid
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBoardMedia(data, boardId, slot) {
+      return data.keys().hasAll(['slot', 'boardId', 'dataUrl', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['slot', 'boardId', 'dataUrl', 'updatedByUid', 'updatedAt'])
+        && data.slot == slot
+        && data.slot in ['profile', 'banner']
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && isSafeImageDataUrl(data.dataUrl, 240000)
+        && data.updatedByUid == request.auth.uid
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailSubscription(data, boardId, emailDocId) {
+      return data.keys().hasAll(['email', 'boardId', 'subscribed', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'boardId', 'displayName', 'subscribed', 'lastSentAtMs', 'updatedAt'])
+        && data.email == emailDocId
+        && isValidEmail(data.email)
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80))
+        && data.subscribed is bool
+        && (!('lastSentAtMs' in data) || (data.lastSentAtMs is int && data.lastSentAtMs > 0))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerMessage(data, boardId, senderUid) {
+      return data.keys().hasAll([
+          'senderUid', 'boardId', 'senderEmail', 'senderName',
+          'subject', 'body', 'deliveryStatus', 'sentAtMs', 'sentAt'
+        ])
+        && data.keys().hasOnly([
+          'senderUid', 'boardId', 'senderEmail', 'senderName',
+          'subject', 'body', 'deliveryStatus', 'sentAtMs', 'sentAt'
+        ])
+        && data.senderUid == senderUid
+        && isValidId(data.senderUid)
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && isValidEmail(data.senderEmail)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && data.deliveryStatus in ['sent', 'saved_only']
+        && data.sentAtMs is int && data.sentAtMs > 0
+        && data.sentAt == request.time;
     }
 
     // ---------------------------------------------------------
@@ -260,17 +445,34 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // Collaborative Boards
+    // Admin Global Authorized Directory (gabrielrengifo211@gmail.com ONLY)
+    // Strictly does NOT grant access to other users' private boards.
+    // ---------------------------------------------------------
+    match /globalAuthorized/{email} {
+      allow get: if isAdmin() || (isVerifiedUser() && isValidEmail(email) && email == userEmail());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidEmail(email)
+        && isValidGlobalAuthorized(incoming(), email)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidEmail(email);
+    }
+
+    // ---------------------------------------------------------
+    // Strictly Isolated Collaborative Boards (Owner + Authorized Emails ONLY)
     // ---------------------------------------------------------
     match /boards/{boardId} {
+      // STRICT: Only the owner OR an explicitly authorized email can read a board!
+      // Neither a raw ?boardId= link nor admin role bypasses owner isolation.
       allow get: if isSignedIn()
         && isValidId(boardId)
         && (
           existing().ownerId == request.auth.uid ||
-          existing().shareEnabled == true ||
-          exists(/databases/$(database)/documents/boards/$(boardId)/members/$(request.auth.uid))
+          isAuthorizedByEmail(boardId)
         );
 
+      // Users can ONLY list their own boards
       allow list: if isSignedIn()
         && existing().ownerId == request.auth.uid;
 
@@ -301,7 +503,66 @@ service cloud.firestore {
         && isValidId(boardId)
         && existing().ownerId == request.auth.uid;
 
-      // Board Members
+      // Per-Board Authorized Google Emails (PII-isolated: owner lists, self checks own entry)
+      match /authorizedEmails/{email} {
+        allow get: if isValidId(boardId)
+          && isValidEmail(email)
+          && (isBoardOwner(boardId) || (isVerifiedUser() && email == userEmail()));
+        allow list: if isValidId(boardId) && isBoardOwner(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidEmail(email)
+          && isBoardOwner(boardId)
+          && isValidAuthorizedEmail(incoming(), email)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidEmail(email)
+          && isBoardOwner(boardId);
+      }
+
+      // Access Requests (Visitors who open a board link before authorization)
+      match /accessRequests/{userId} {
+        allow get: if isValidId(boardId)
+          && isValidId(userId)
+          && (isBoardOwner(boardId) || (isVerifiedUser() && userId == request.auth.uid));
+        allow list: if isValidId(boardId) && isBoardOwner(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && exists(/databases/$(database)/documents/boards/$(boardId))
+          && get(/databases/$(database)/documents/boards/$(boardId)).data.shareEnabled == true
+          && isValidAccessRequest(incoming(), userId)
+          && incoming().email == userEmail()
+          && incoming().status == 'pending'
+          && incoming().requestedAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(userId)
+          && isValidAccessRequest(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().requestedAt == existing().requestedAt
+          && incoming().updatedAt == request.time
+          && (
+            (isBoardOwner(boardId)
+              && incoming().status in ['approved', 'denied']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (userId == request.auth.uid
+              && existing().status == 'denied'
+              && incoming().status == 'pending'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'updatedAt']))
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(userId)
+          && (isBoardOwner(boardId) || userId == request.auth.uid);
+      }
+
+      // Board Members (Non-PII display names of authorized users)
       match /members/{userId} {
         allow get: if isSignedIn() && isValidId(boardId) && isValidId(userId) && canAccessBoard(boardId);
         allow list: if isSignedIn() && isValidId(boardId) && canAccessBoard(boardId);
@@ -315,9 +576,7 @@ service cloud.firestore {
             (incoming().role == 'owner'
               && existsAfter(/databases/$(database)/documents/boards/$(boardId))
               && getAfter(/databases/$(database)/documents/boards/$(boardId)).data.ownerId == request.auth.uid) ||
-            (incoming().role == 'member'
-              && exists(/databases/$(database)/documents/boards/$(boardId))
-              && get(/databases/$(database)/documents/boards/$(boardId)).data.shareEnabled == true)
+            (incoming().role == 'member' && isAuthorizedByEmail(boardId))
           );
         allow update: if isVerifiedUser()
           && isValidId(boardId)
@@ -363,6 +622,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['startDateIso', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'colorHex', 'reminderEnabled', 'reminderOffsetMinutes', 'updatedAt'
             ]) ||
@@ -419,12 +679,209 @@ service cloud.firestore {
             (incoming().completed == false
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'completed', 'completedAt', 'completedAtMs', 'completedByUid', 'completedByName', 'updatedAt'
+              ])) ||
+            // Action: Retroactively shift schedule when board or series start date changes
+            (incoming().completed == existing().completed
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'scheduledAtIso', 'scheduledMs', 'dayNumber', 'updatedAt'
               ]))
           );
         allow delete: if isVerifiedUser()
           && isValidId(boardId)
           && isValidId(occurrenceId)
           && canAccessBoard(boardId);
+      }
+
+      // Preserved Completed Occurrences Archive
+      match /completedArchive/{archiveId} {
+        allow get: if isSignedIn() && isValidId(boardId) && isValidId(archiveId) && canAccessBoard(boardId);
+        allow list: if isSignedIn() && canAccessBoard(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(archiveId)
+          && canAccessBoard(boardId)
+          && isValidCompletedArchive(incoming(), boardId, archiveId);
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(archiveId)
+          && canAccessBoard(boardId);
+      }
+
+      // Board Profile & Banner Media (owner writes, authorized collaborators read)
+      match /media/{slot} {
+        allow get: if isSignedIn()
+          && isValidId(boardId)
+          && slot in ['profile', 'banner']
+          && canAccessBoard(boardId);
+        allow list: if isSignedIn() && canAccessBoard(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && slot in ['profile', 'banner']
+          && isValidBoardMedia(incoming(), boardId, slot)
+          && incoming().updatedAt == request.time
+          && isBoardOwner(boardId);
+        allow update: if isVerifiedUser()
+          && isValidId(boardId)
+          && slot in ['profile', 'banner']
+          && isValidBoardMedia(incoming(), boardId, slot)
+          && incoming().slot == existing().slot
+          && incoming().boardId == existing().boardId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'updatedByUid', 'updatedAt'])
+          && isBoardOwner(boardId);
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && slot in ['profile', 'banner']
+          && isBoardOwner(boardId);
+      }
+
+      // Inventory Items (compact counters & metadata; images stored separately)
+      match /inventory/{itemId} {
+        allow get: if isSignedIn() && isValidId(boardId) && isValidId(itemId) && canAccessBoard(boardId);
+        allow list: if isSignedIn() && canAccessBoard(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(itemId)
+          && isValidInventoryItem(incoming(), boardId, itemId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            canAccessBoard(boardId) ||
+            (existsAfter(/databases/$(database)/documents/boards/$(boardId))
+              && getAfter(/databases/$(database)/documents/boards/$(boardId)).data.ownerId == request.auth.uid)
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(itemId)
+          && isValidInventoryItem(incoming(), boardId, itemId)
+          && canAccessBoard(boardId)
+          && incoming().itemId == existing().itemId
+          && incoming().boardId == existing().boardId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'quantity', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalNeeded', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'used', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'pending', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'quantity', 'pending', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'quantity', 'totalNeeded', 'used', 'pending', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hasImage', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'quantity', 'totalNeeded', 'used', 'pending', 'unit', 'category', 'minStock', 'notes',
+              'hasImage', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(itemId)
+          && canAccessBoard(boardId);
+      }
+
+      // Inventory Item Images (compressed data URLs kept out of item counter docs)
+      match /inventoryImages/{itemId} {
+        allow get: if isSignedIn() && isValidId(boardId) && isValidId(itemId) && canAccessBoard(boardId);
+        allow list: if isSignedIn() && canAccessBoard(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(itemId)
+          && isValidInventoryImage(incoming(), boardId, itemId)
+          && incoming().updatedAt == request.time
+          && canAccessBoard(boardId)
+          && (
+            exists(/databases/$(database)/documents/boards/$(boardId)/inventory/$(itemId)) ||
+            existsAfter(/databases/$(database)/documents/boards/$(boardId)/inventory/$(itemId))
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(itemId)
+          && isValidInventoryImage(incoming(), boardId, itemId)
+          && canAccessBoard(boardId)
+          && incoming().itemId == existing().itemId
+          && incoming().boardId == existing().boardId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'updatedByUid', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(itemId)
+          && canAccessBoard(boardId);
+      }
+
+      // Email Notification Subscriptions (PII-isolated: owner lists, self toggles own subscription)
+      match /emailSubscriptions/{email} {
+        allow get: if isValidId(boardId)
+          && isValidEmail(email)
+          && (isBoardOwner(boardId) || (isVerifiedUser() && email == userEmail()));
+        allow list: if isValidId(boardId) && isBoardOwner(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidEmail(email)
+          && isValidEmailSubscription(incoming(), boardId, email)
+          && incoming().updatedAt == request.time
+          && (isBoardOwner(boardId) || (isAuthorizedByEmail(boardId) && email == userEmail()));
+        allow update: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidEmail(email)
+          && isValidEmailSubscription(incoming(), boardId, email)
+          && incoming().email == existing().email
+          && incoming().boardId == existing().boardId
+          && incoming().updatedAt == request.time
+          && (
+            (isAuthorizedByEmail(boardId) && email == userEmail()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['subscribed', 'displayName', 'updatedAt'])) ||
+            (isBoardOwner(boardId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['subscribed', 'displayName', 'lastSentAtMs', 'updatedAt']))
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidEmail(email)
+          && isBoardOwner(boardId);
+      }
+
+      // Direct Messages to Board Owner (strictly rate-limited to 1 message per 12h per sender)
+      match /ownerMessages/{senderUid} {
+        allow get: if isValidId(boardId)
+          && isValidId(senderUid)
+          && (isBoardOwner(boardId) || (isVerifiedUser() && senderUid == request.auth.uid));
+        allow list: if isValidId(boardId) && isBoardOwner(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(senderUid)
+          && senderUid == request.auth.uid
+          && isAuthorizedByEmail(boardId)
+          && isValidOwnerMessage(incoming(), boardId, senderUid)
+          && incoming().senderEmail == userEmail();
+        allow update: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(senderUid)
+          && senderUid == request.auth.uid
+          && isAuthorizedByEmail(boardId)
+          && isValidOwnerMessage(incoming(), boardId, senderUid)
+          && incoming().senderUid == existing().senderUid
+          && incoming().boardId == existing().boardId
+          && incoming().senderEmail == existing().senderEmail
+          && request.time >= existing().sentAt + duration.value(12, 'h');
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(senderUid)
+          && isBoardOwner(boardId);
       }
 
       // Immutable Audit Logs

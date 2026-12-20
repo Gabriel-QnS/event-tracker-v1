@@ -1,22 +1,38 @@
 <!doctype html>
-<html lang="en">
+<html lang="es" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CadenceGrid — Sequential Event Tracker</title>
+    <title>Rastreador de Eventos</title>
     <meta
       name="description"
-      content="Collaborative sequential event tracker with a responsive calendar grid, real-time Firestore sync, smart reminders, audit logs, and streak analytics."
+      content="Rastreador colaborativo de eventos secuenciales con cuadrícula de calendario, sincronización en tiempo real con Firestore, recordatorios inteligentes, registro de actividad y análisis de rachas."
     />
-    <meta property="og:title" content="CadenceGrid — Sequential Event Tracker" />
+    <meta property="og:title" content="Rastreador de Eventos" />
     <meta
       property="og:description"
-      content="Track repeating schedules in real time across devices with smart reminders, immutable activity logs, and adherence analytics."
+      content="Coordina horarios repetitivos en tiempo real entre dispositivos con recordatorios, registro inmutable y análisis de cumplimiento."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('cadencegrid_theme');
+          if (t === 'light') {
+            document.documentElement.classList.remove('dark');
+          } else {
+            document.documentElement.classList.add('dark');
+          }
+          var l = localStorage.getItem('cadencegrid_lang');
+          if (l === 'en') {
+            document.documentElement.lang = 'en';
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased">
+  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased transition-colors duration-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

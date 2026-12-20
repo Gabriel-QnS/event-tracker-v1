@@ -55,29 +55,62 @@ export function normalizeDateTimeIso(input: string): string {
   return trimmed;
 }
 
-export function formatTimeShort(dateOrMs: Date | number): string {
+export function formatTimeShort(
+  dateOrMs: Date | number,
+  locale?: string,
+  hour12 = true
+): string {
   const d = typeof dateOrMs === 'number' ? new Date(dateOrMs) : dateOrMs;
-  return d.toLocaleTimeString(undefined, {
-    hour: 'numeric',
+  return d.toLocaleTimeString(locale, {
+    hour: hour12 ? 'numeric' : '2-digit',
     minute: '2-digit',
+    hour12,
+    ...(hour12 ? {} : { hourCycle: 'h23' }),
   });
 }
 
-export function formatDateTimeCompact(dateOrMs: Date | number): string {
+export function formatDateTimeCompact(
+  dateOrMs: Date | number,
+  locale?: string,
+  hour12 = true
+): string {
   const d = typeof dateOrMs === 'number' ? new Date(dateOrMs) : dateOrMs;
-  return d.toLocaleString(undefined, {
+  return d.toLocaleString(locale, {
     month: 'short',
     day: 'numeric',
-    hour: 'numeric',
+    hour: hour12 ? 'numeric' : '2-digit',
     minute: '2-digit',
+    hour12,
+    ...(hour12 ? {} : { hourCycle: 'h23' }),
   });
 }
 
-export function formatBoardWindowLabel(startDateIso: string, durationDays: number): string {
+export function formatDateTimeFull(
+  dateOrMs: Date | number,
+  locale?: string,
+  hour12 = true
+): string {
+  const d = typeof dateOrMs === 'number' ? new Date(dateOrMs) : dateOrMs;
+  return d.toLocaleString(locale, {
+    month: 'short',
+    day: 'numeric',
+    hour: hour12 ? 'numeric' : '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12,
+    ...(hour12 ? {} : { hourCycle: 'h23' }),
+  });
+}
+
+export function formatBoardWindowLabel(
+  startDateIso: string,
+  durationDays: number,
+  locale?: string
+): string {
   const start = parseLocalDateTime(startDateIso);
   const end = new Date(start.getTime() + durationDays * MS_PER_DAY - 1000);
   const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
-  return `${start.toLocaleDateString(undefined, opts)} – ${end.toLocaleDateString(undefined, opts)}`;
+  return `${start.toLocaleDateString(locale, opts)} – ${end.toLocaleDateString(locale, opts)}`;
 }
 
 export function generateSafeId(prefix: string, length = 12): string {
@@ -148,7 +181,8 @@ export function estimateOccurrenceCount(intervalHours: number, durationDays: num
  */
 export function buildDayBuckets(
   board: Board,
-  occurrences: Occurrence[]
+  occurrences: Occurrence[],
+  locale?: string
 ): DayBucket[] {
   const start = parseLocalDateTime(board.startDateIso);
   const bucketMap = new Map<number, Occurrence[]>();
@@ -169,9 +203,9 @@ export function buildDayBuckets(
     days.push({
       dayNumber: d,
       dateKey,
-      shortWeekday: date.toLocaleDateString(undefined, { weekday: 'short' }),
-      shortDate: date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
-      fullLabel: date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }),
+      shortWeekday: date.toLocaleDateString(locale, { weekday: 'short' }),
+      shortDate: date.toLocaleDateString(locale, { month: 'short', day: 'numeric' }),
+      fullLabel: date.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric' }),
       occurrences: dayOccurrences,
     });
   }
@@ -182,7 +216,8 @@ export function buildDayBuckets(
 export function computeSeriesAnalytics(
   board: Board,
   seriesList: EventSeries[],
-  occurrences: Occurrence[]
+  occurrences: Occurrence[],
+  locale?: string
 ): SeriesAnalytics[] {
   const start = parseLocalDateTime(board.startDateIso);
   const maxDays = Math.max(
@@ -248,7 +283,7 @@ export function computeSeriesAnalytics(
       const date = new Date(start.getTime() + (d - 1) * MS_PER_DAY);
       dailyStats.push({
         dayNumber: d,
-        label: date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+        label: date.toLocaleDateString(locale, { month: 'short', day: 'numeric' }),
         total: dayItems.length,
         completed: dayDone,
         pct: dayItems.length > 0 ? Math.round((dayDone / dayItems.length) * 100) : 0,
@@ -300,7 +335,7 @@ export function buildIcsContent(
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//CadenceGrid//Sequential Event Tracker//EN',
+    'PRODID:-//Rastreador de Eventos//Sequential Event Tracker//ES',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:${escapeIcsText(board.title)}`,
@@ -443,5 +478,5 @@ export function safeFileName(title: string): string {
   return title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '') || 'cadencegrid-schedule';
+    .replace(/^-|-$/g, '') || 'rastreador-de-eventos';
 }
