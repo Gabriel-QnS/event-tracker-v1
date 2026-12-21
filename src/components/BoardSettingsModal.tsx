@@ -5,6 +5,7 @@ import {
   Bell,
   BellOff,
   Check,
+  Clock,
   Copy,
   ImageIcon,
   Link2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { db } from '../lib/firebase';
 import {
+  DEFAULT_EMAIL_LEAD_MINUTES,
   SCHEMA_LIMITS,
   type AccessRequest,
   type AuthorizedEmail,
@@ -38,6 +40,7 @@ import {
   normalizeEmail,
   revokeEmailOnBoard,
   setEmailSubscription,
+  updateBoardEmailLeadMinutes,
 } from '../services/boardService';
 import {
   fetchEmailStatus,
@@ -124,8 +127,18 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
   const [emailSubsMap, setEmailSubsMap] = useState<Map<string, EmailSubscription>>(new Map());
   const [boardMessages, setBoardMessages] = useState<OwnerMessage[]>([]);
   const [emailBusy, setEmailBusy] = useState(false);
+  const [leadPreset, setLeadPreset] = useState<string>('60');
+  const [customLeadMinutes, setCustomLeadMinutes] = useState<number>(DEFAULT_EMAIL_LEAD_MINUTES);
+  const [leadError, setLeadError] = useState<string | null>(null);
+  const [leadBusy, setLeadBusy] = useState(false);
+
+  const LEAD_PRESETS = [0, 15, 30, 60, 120, 360, 720, 1440, 2880] as const;
 
   const isOwner = board.ownerId === user.uid;
+  const savedLeadMinutes =
+    typeof board.emailReminderLeadMinutes === 'number'
+      ? board.emailReminderLeadMinutes
+      : DEFAULT_EMAIL_LEAD_MINUTES;
   const userEmail = user.email ? normalizeEmail(user.email) : '';
   const shareUrl = `${window.location.origin}${window.location.pathname}?boardId=${encodeURIComponent(board.boardId)}`;
 
@@ -156,6 +169,14 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
     setMediaError(null);
     setMediaBusySlot(null);
     setEmailBusy(false);
+    const currentLead =
+      typeof board.emailReminderLeadMinutes === 'number'
+        ? board.emailReminderLeadMinutes
+        : DEFAULT_EMAIL_LEAD_MINUTES;
+    setCustomLeadMinutes(currentLead);
+    setLeadPreset(LEAD_PRESETS.includes(currentLead as (typeof LEAD_PRESETS)[number]) ? String(currentLead) : 'custom');
+    setLeadError(null);
+    setLeadBusy(false);
 
     let active = true;
     fetchEmailStatus(user)
@@ -399,6 +420,7 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
             scheduledLabel,
             dayNumber: nextUpcomingEvent.occ.dayNumber,
             intervalHours: nextUpcomingEvent.series.intervalHours,
+            leadMinutes: savedLeadMinutes,
           },
           lang,
         });
@@ -531,31 +553,161 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
                 {t.emailNextEventTitle}
               </p>
               {nextUpcomingEvent ? (
-                <div className="mt-2 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: nextUpcomingEvent.series.colorHex }}
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {nextUpcomingEvent.series.name}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        {t.day} {nextUpcomingEvent.occ.dayNumber} ·{' '}
-                        {t.everyHours(nextUpcomingEvent.series.intervalHours)}
-                      </p>
+                <>
+                  <div className="mt-2 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: nextUpcomingEvent.series.colorHex }}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {nextUpcomingEvent.series.name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {t.day} {nextUpcomingEvent.occ.dayNumber} ·{' '}
+                          {t.everyHours(nextUpcomingEvent.series.intervalHours)}
+                        </p>
+                      </div>
                     </div>
+                    <span className="font-mono text-xs font-medium text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
+                      {formatDateTimeCompact(nextUpcomingEvent.occ.scheduledMs, locale, hour12)}
+                    </span>
                   </div>
-                  <span className="font-mono text-xs font-medium text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
-                    {formatDateTimeCompact(nextUpcomingEvent.occ.scheduledMs, locale, hour12)}
-                  </span>
-                </div>
+                  <p className="mt-2 border-t border-slate-200 dark:border-slate-800 pt-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {t.emailLeadNextSendLabel(
+                      formatDateTimeCompact(
+                        nextUpcomingEvent.occ.scheduledMs - savedLeadMinutes * 60_000,
+                        locale,
+                        hour12
+                      )
+                    )}
+                  </p>
+                </>
               ) : (
                 <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                   {t.emailNoUpcomingEvent}
                 </p>
               )}
+            </div>
+
+            {/* Per-board Email Reminder Lead Time */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+              <div className="flex items-start gap-2">
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {t.emailLeadTitle}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    {t.emailLeadHelp}
+                  </p>
+                </div>
+              </div>
+
+              {(() => {
+                const formatLead = (mins: number) => {
+                  if (mins === 0) return t.emailLeadAtTime;
+                  if (mins % 1440 === 0) return t.emailLeadDays(mins / 1440);
+                  if (mins % 60 === 0) return t.emailLeadHours(mins / 60);
+                  return t.emailLeadMinutes(mins);
+                };
+
+                const handleSaveLead = async () => {
+                  if (!isOwner) return;
+                  const target = leadPreset === 'custom' ? Math.round(Number(customLeadMinutes)) : Number(leadPreset);
+                  if (
+                    !Number.isFinite(target) ||
+                    target < SCHEMA_LIMITS.EMAIL_LEAD_MIN ||
+                    target > SCHEMA_LIMITS.EMAIL_LEAD_MAX
+                  ) {
+                    setLeadError(t.emailLeadErrRange);
+                    return;
+                  }
+                  setLeadError(null);
+                  setLeadBusy(true);
+                  try {
+                    const saved = await updateBoardEmailLeadMinutes(user, board.boardId, target);
+                    setCustomLeadMinutes(saved);
+                    setLeadPreset(
+                      LEAD_PRESETS.includes(saved as (typeof LEAD_PRESETS)[number])
+                        ? String(saved)
+                        : 'custom'
+                    );
+                    onNotify(t.emailLeadSavedToast(formatLead(saved)), 'success');
+                  } finally {
+                    setLeadBusy(false);
+                  }
+                };
+
+                return isOwner ? (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label={t.emailLeadTitle}
+                        value={leadPreset}
+                        disabled={leadBusy}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLeadPreset(val);
+                          if (val !== 'custom') setCustomLeadMinutes(Number(val));
+                          setLeadError(null);
+                        }}
+                        className="h-9 flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none"
+                      >
+                        {LEAD_PRESETS.map((m) => (
+                          <option key={m} value={String(m)}>
+                            {formatLead(m)}
+                          </option>
+                        ))}
+                        <option value="custom">{t.emailLeadCustomOption}</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={leadBusy}
+                        onClick={() => void handleSaveLead()}
+                        className="h-9 rounded-lg bg-slate-900 dark:bg-slate-100 px-3.5 text-xs font-medium text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {leadBusy ? t.saving : t.emailLeadSaveBtn}
+                      </button>
+                    </div>
+                    {leadPreset === 'custom' && (
+                      <div>
+                        <label
+                          htmlFor="email-lead-custom-input"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                        >
+                          {t.emailLeadCustomMinutesLabel}
+                        </label>
+                        <input
+                          id="email-lead-custom-input"
+                          type="number"
+                          min={SCHEMA_LIMITS.EMAIL_LEAD_MIN}
+                          max={SCHEMA_LIMITS.EMAIL_LEAD_MAX}
+                          value={customLeadMinutes}
+                          onChange={(e) => setCustomLeadMinutes(Number(e.target.value))}
+                          className="mt-1 h-9 w-40 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none"
+                        />
+                      </div>
+                    )}
+                    {leadError && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400">{leadError}</p>
+                    )}
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                      {t.emailLeadAutoNote}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-slate-800 dark:text-slate-200 tabular-nums">
+                      {formatLead(savedLeadMinutes)}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {t.emailLeadOwnerOnly}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* My Subscription Toggle */}

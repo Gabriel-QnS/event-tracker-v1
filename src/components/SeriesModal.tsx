@@ -6,6 +6,7 @@ import {
   type Board,
   type EventSeries,
   type SeriesFormInput,
+  type SeriesPriority,
 } from '../types/tracker';
 import { estimateOccurrenceCount, toInputDateTimeValue } from '../utils/schedule';
 import { usePreferences } from '../lib/preferences';
@@ -33,6 +34,11 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
   const [startDateInput, setStartDateInput] = useState('');
   const [durationDays, setDurationDays] = useState(7);
   const [colorHex, setColorHex] = useState<string>(SERIES_COLORS[0].hex);
+  const [category, setCategory] = useState('');
+  const [priority, setPriority] = useState<SeriesPriority>('normal');
+  const [responsible, setResponsible] = useState('');
+  const [location, setLocation] = useState('');
+  const [description, setDescription] = useState('');
   const [reminderEnabled, setReminderEnabled] = useState(true);
   const [reminderOffsetMinutes, setReminderOffsetMinutes] = useState(15);
   const [shiftEntireBoard, setShiftEntireBoard] = useState(true);
@@ -48,6 +54,11 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
       setStartDateInput(toInputDateTimeValue(editingSeries.startDateIso));
       setDurationDays(editingSeries.durationDays);
       setColorHex(editingSeries.colorHex);
+      setCategory(editingSeries.category ?? '');
+      setPriority(editingSeries.priority ?? 'normal');
+      setResponsible(editingSeries.responsible ?? '');
+      setLocation(editingSeries.location ?? '');
+      setDescription(editingSeries.description ?? '');
       setReminderEnabled(editingSeries.reminderEnabled);
       setReminderOffsetMinutes(editingSeries.reminderOffsetMinutes);
     } else {
@@ -56,6 +67,11 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
       setStartDateInput(toInputDateTimeValue(board.startDateIso));
       setDurationDays(board.durationDays);
       setColorHex(SERIES_COLORS[2].hex);
+      setCategory('');
+      setPriority('normal');
+      setResponsible('');
+      setLocation('');
+      setDescription('');
       setReminderEnabled(true);
       setReminderOffsetMinutes(15);
     }
@@ -112,6 +128,11 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
       startDateIso: startDateInput,
       durationDays,
       colorHex,
+      category: category.trim() || undefined,
+      priority,
+      responsible: responsible.trim() || undefined,
+      location: location.trim() || undefined,
+      description: description.trim() || undefined,
       reminderEnabled,
       reminderOffsetMinutes,
       shiftEntireBoard: editingSeries && startDateChanged ? shiftEntireBoard : undefined,
@@ -125,8 +146,8 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
       aria-modal="true"
       aria-labelledby="series-modal-title"
     >
-      <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-6 py-4">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 dark:border-slate-800 px-6 py-4">
           <h2 id="series-modal-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
             {editingSeries ? t.editSeriesTitle(editingSeries.name) : t.newSeriesTitle}
           </h2>
@@ -141,7 +162,7 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 px-6 py-5">
+        <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto px-6 py-5">
           <div>
             <label htmlFor="series-name" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
               {t.seriesNameLabel}
@@ -233,6 +254,87 @@ export const SeriesModal: React.FC<SeriesModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 border-t border-slate-200 dark:border-slate-800 pt-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="series-category" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                {t.seriesMetaCategoryLabel}
+              </label>
+              <input
+                id="series-category"
+                type="text"
+                maxLength={SCHEMA_LIMITS.SERIES_CATEGORY_MAX}
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder={t.seriesMetaCategoryPlaceholder}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-400/20"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="series-priority" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                {t.seriesMetaPriorityLabel}
+              </label>
+              <select
+                id="series-priority"
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as SeriesPriority)}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-400/20"
+              >
+                <option value="low">{t.seriesMetaPriorityOptions.low}</option>
+                <option value="normal">{t.seriesMetaPriorityOptions.normal}</option>
+                <option value="high">{t.seriesMetaPriorityOptions.high}</option>
+                <option value="critical">{t.seriesMetaPriorityOptions.critical}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="series-responsible" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                {t.seriesMetaResponsibleLabel}
+              </label>
+              <input
+                id="series-responsible"
+                type="text"
+                maxLength={SCHEMA_LIMITS.SERIES_RESPONSIBLE_MAX}
+                value={responsible}
+                onChange={(e) => setResponsible(e.target.value)}
+                placeholder={t.seriesMetaResponsiblePlaceholder}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-400/20"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="series-location" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                {t.seriesMetaLocationLabel}
+              </label>
+              <input
+                id="series-location"
+                type="text"
+                maxLength={SCHEMA_LIMITS.SERIES_LOCATION_MAX}
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder={t.seriesMetaLocationPlaceholder}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-400/20"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="series-description" className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+              {t.seriesMetaDescriptionLabel}
+            </label>
+            <textarea
+              id="series-description"
+              rows={3}
+              maxLength={SCHEMA_LIMITS.SERIES_DESCRIPTION_MAX}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={t.seriesMetaDescriptionPlaceholder}
+              className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-slate-900 dark:focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-400/20"
+            />
           </div>
 
           <div className="border-t border-slate-200 dark:border-slate-800 pt-4">

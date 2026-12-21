@@ -3,6 +3,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -34,6 +35,8 @@ import {
 } from './lib/firebase';
 import { usePreferences } from './lib/preferences';
 import {
+  addSeriesComment,
+  addSingleOccurrence,
   adjustInventoryCounter,
   clearCompletedArchive,
   createDefaultBoard,
@@ -44,9 +47,13 @@ import {
   deleteCompletedArchiveItem,
   deleteEventSeries,
   deleteInventoryItem,
+  deleteSeriesComment,
+  deleteSingleOccurrence,
   ensureUserProfile,
   isAdminUser,
   joinSharedBoard,
+  markEmailReminderSent,
+  normalizeEmail,
   removeBoardMember,
   saveBoardMedia,
   seedDefaultInventoryItems,
@@ -56,27 +63,36 @@ import {
   updateEventSeries,
   updateInventoryItem,
 } from './services/boardService';
-import { checkEmailUnsubscribedOnServer } from './services/emailService';
+import {
+  checkEmailUnsubscribedOnServer,
+  fetchEmailStatus,
+  sendNextEventReminderEmail,
+} from './services/emailService';
 import {
   DEFAULT_DURATION_DAYS,
+  DEFAULT_EMAIL_LEAD_MINUTES,
   DEFAULT_START_ISO,
   type AuditLog,
+  type AuthorizedEmail,
   type Board,
   type BoardMedia,
   type BoardMediaSlot,
   type BoardMember,
   type BoardRef,
   type CompletedArchiveItem,
+  type EmailSubscription,
   type EventSeries,
   type InventoryImage,
   type InventoryItem,
   type InventoryItemFormInput,
   type Occurrence,
+  type SeriesComment,
   type SeriesFormInput,
 } from './types/tracker';
 import {
   buildIcsContent,
   formatBoardWindowLabel,
+  formatDateTimeCompact,
   formatTimeShort,
   playReminderChime,
   safeFileName,
@@ -92,6 +108,8 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { ActivityView } from './components/ActivityView';
 import { BottomCounterBar } from './components/BottomCounterBar';
 import { SeriesModal } from './components/SeriesModal';
+import { SeriesDetailsModal } from './components/SeriesDetailsModal';
+import { OccurrenceModal } from './components/OccurrenceModal';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { ContactOwnerModal } from './components/ContactOwnerModal';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -152,6 +170,7 @@ function TrackerWorkspace() {
 
   const [board, setBoard] = useState<Board | null>(null);
   const [seriesList, setSeriesList] = useState<EventSeries[]>([]);
+  const [seriesComments, setSeriesComments] = useState<SeriesComment[]>([]);
   const [occurrences, setOccurrences] = useState<Occurrence[]>([]);
   const [members, setMembers] = useState<BoardMember[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
@@ -170,6 +189,7 @@ function TrackerWorkspace() {
   // Modals
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<EventSeries | null>(null);
+  const [detailsSeriesId, setDetailsSeriesId] = useState<string | null>(null);
   const [seriesBusy, setSeriesBusy] = useState(false);
 
   const [inventoryModalOpen, setInventoryModalOpen] = useState(false);
@@ -189,6 +209,15 @@ function TrackerWorkspace() {
   const [confirmDeleteBoard, setConfirmDeleteBoard] = useState(false);
   const [deleteBoardBusy, setDeleteBoardBusy] = useState(false);
 
+  const [deletingAdminBoard, setDeletingAdminBoard] = useState<BoardRef | null>(null);
+  const [deleteAdminBoardBusy, setDeleteAdminBoardBusy] = useState(false);
+
+  const [occModalOpen, setOccModalOpen] = useState(false);
+  const [occModalDefaultIso, setOccModalDefaultIso] = useState(DEFAULT_START_ISO);
+  const [occModalBusy, setOccModalBusy] = useState(false);
+  const [deletingOccurrence, setDeletingOccurrence] = useState<Occurrence | null>(null);
+  const [deleteOccBusy, setDeleteOccBusy] = useState(false);
+
   const [confirmClearArchive, setConfirmClearArchive] = useState(false);
   const [clearArchiveBusy, setClearArchiveBusy] = useState(false);
 
@@ -205,6 +234,7 @@ function TrackerWorkspace() {
     return Notification.permission;
   });
   const notifiedIdsRef = useRef<Set<string>>(new Set());
+  const autoEmailAttemptedRef = useRef<Set<string>>(new Set());
 
   const [toast, setToast] = useState<ToastNotice | null>(null);
   const showToast = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
@@ -259,6 +289,8 @@ function TrackerWorkspace() {
         adminLandedRef.current = false;
         setBoard(null);
         setSeriesList([]);
+        setSeriesComments([]);
+        setDetailsSeriesId(null);
         setOccurrences([]);
         setMembers([]);
         setLogs([]);
@@ -395,6 +427,8 @@ function TrackerWorkspace() {
     if (!authReady || !uid || !activeBoardId) return;
 
     setBoardLoadError(null);
+    setSeriesComments([]);
+    setDetailsSeriesId(null);
     setCompletedArchive([]);
     setInventoryItems([]);
     setInventoryImages(new Map());
@@ -551,6 +585,21 @@ function TrackerWorkspace() {
       }
     );
 
+    const commentsPath = `boards/${activeBoardId}/seriesComments`;
+    const unsubComments = onSnapshot(
+      query(collection(db, commentsPath), limit(200)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as SeriesComment);
+        list.sort((a, b) => a.createdAtMs - b.createdAtMs);
+        setSeriesComments(list);
+      },
+      (err) => {
+        if (!String(err).includes('permission-denied')) {
+          handleFirestoreError(err, OperationType.LIST, commentsPath);
+        }
+      }
+    );
+
     return () => {
       unsubBoard();
       unsubSeries();
@@ -561,6 +610,7 @@ function TrackerWorkspace() {
       unsubInventory();
       unsubInventoryImages();
       unsubMedia();
+      unsubComments();
     };
   }, [authReady, uid, activeBoardId, t.errBoardMissing]);
 
@@ -645,6 +695,112 @@ function TrackerWorkspace() {
     const timer = window.setInterval(checkDue, 30_000);
     return () => window.clearInterval(timer);
   }, [board, seriesList, occurrences, alarmMode, showToast, t, locale, hour12]);
+
+  // Automatic owner-side email reminder sender honoring per-board emailReminderLeadMinutes
+  useEffect(() => {
+    if (!board || !user || board.ownerId !== user.uid) return;
+    if (seriesList.length === 0 || occurrences.length === 0) return;
+
+    const leadMinutes =
+      typeof board.emailReminderLeadMinutes === 'number'
+        ? board.emailReminderLeadMinutes
+        : DEFAULT_EMAIL_LEAD_MINUTES;
+    const seriesById = new Map(seriesList.map((s) => [s.seriesId, s]));
+    const checkAutoEmail = async () => {
+      const now = Date.now();
+      const upcoming = occurrences
+        .filter((o) => !o.completed && o.scheduledMs >= now && seriesById.has(o.seriesId))
+        .sort((a, b) => a.scheduledMs - b.scheduledMs);
+      if (upcoming.length === 0) return;
+
+      const nextOcc = upcoming[0];
+      const nextSeries = seriesById.get(nextOcc.seriesId);
+      if (!nextSeries) return;
+
+      const triggerMs = nextOcc.scheduledMs - leadMinutes * 60_000;
+      if (now < triggerMs || now > nextOcc.scheduledMs) return;
+
+      const dedupeKey = `cadencegrid_auto_email_${board.boardId}_${nextOcc.occurrenceId}_${leadMinutes}`;
+      if (autoEmailAttemptedRef.current.has(dedupeKey)) return;
+      try {
+        if (localStorage.getItem(dedupeKey) === '1') return;
+      } catch {
+        // ignore storage errors
+      }
+
+      autoEmailAttemptedRef.current.add(dedupeKey);
+      try {
+        const status = await fetchEmailStatus(user);
+        if (!status.configured || status.backgroundEnabled) return;
+
+        const [authSnap, subsSnap] = await Promise.all([
+          getDocs(query(collection(db, 'boards', board.boardId, 'authorizedEmails'), limit(100))),
+          getDocs(query(collection(db, 'boards', board.boardId, 'emailSubscriptions'), limit(100))),
+        ]);
+
+        const subsMap = new Map<string, { subscribed: boolean; lastSentAtMs: number }>();
+        for (const d of subsSnap.docs) {
+          const data = d.data() as EmailSubscription;
+          subsMap.set(normalizeEmail(data.email || d.id), {
+            subscribed: data.subscribed !== false,
+            lastSentAtMs: typeof data.lastSentAtMs === 'number' ? data.lastSentAtMs : 0,
+          });
+        }
+
+        const recipients = authSnap.docs
+          .map((d) => {
+            const data = d.data() as AuthorizedEmail;
+            return normalizeEmail(data.email || d.id);
+          })
+          .filter((email) => {
+            if (!email) return false;
+            const sub = subsMap.get(email);
+            if (sub && !sub.subscribed) return false;
+            if (sub && sub.lastSentAtMs >= triggerMs) return false;
+            return true;
+          });
+
+        if (recipients.length === 0) return;
+
+        const scheduledLabel = formatDateTimeCompact(nextOcc.scheduledMs, locale, hour12);
+        const delivered: string[] = [];
+        for (const recipientEmail of recipients) {
+          const res = await sendNextEventReminderEmail(user, {
+            boardId: board.boardId,
+            boardTitle: board.title,
+            recipientEmail,
+            nextEvent: {
+              seriesName: nextSeries.name,
+              scheduledLabel,
+              dayNumber: nextOcc.dayNumber,
+              intervalHours: nextSeries.intervalHours,
+              leadMinutes,
+            },
+            lang,
+          });
+          if (res.delivered) delivered.push(recipientEmail);
+        }
+
+        if (delivered.length > 0) {
+          await markEmailReminderSent(user, board.boardId, delivered, nextSeries.name);
+        }
+        try {
+          localStorage.setItem(dedupeKey, '1');
+        } catch {
+          // ignore storage errors
+        }
+      } catch {
+        // Keep silent on background auto-send errors; allow retry next reload
+        autoEmailAttemptedRef.current.delete(dedupeKey);
+      }
+    };
+
+    void checkAutoEmail();
+    const timer = window.setInterval(() => {
+      void checkAutoEmail();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [board, user, seriesList, occurrences, lang, locale, hour12]);
 
   const seriesMap = useMemo(
     () => new Map(seriesList.map((s) => [s.seriesId, s])),
@@ -825,11 +981,55 @@ function TrackerWorkspace() {
     setDeleteSeriesBusy(true);
     try {
       const name = deletingSeries.name;
+      const deletedId = deletingSeries.seriesId;
       await deleteEventSeries(user, board.boardId, deletingSeries);
       setDeletingSeries(null);
+      if (detailsSeriesId === deletedId) setDetailsSeriesId(null);
       showToast(t.seriesDeletedToast(name), 'info');
     } finally {
       setDeleteSeriesBusy(false);
+    }
+  };
+
+  const handleAddSeriesComment = async (series: EventSeries, text: string) => {
+    if (!user || !board) return;
+    await addSeriesComment(user, board.boardId, series, text);
+    showToast(t.seriesCommentAddedToast, 'success');
+  };
+
+  const handleDeleteSeriesComment = async (comment: SeriesComment, seriesName: string) => {
+    if (!user || !board) return;
+    await deleteSeriesComment(user, board.boardId, comment, seriesName);
+    showToast(t.seriesCommentDeletedToast, 'info');
+  };
+
+  const handleOpenAddOccurrence = (_dayNumber: number, dateKey: string) => {
+    setOccModalDefaultIso(`${dateKey}T12:00`);
+    setOccModalOpen(true);
+  };
+
+  const handleAddSingleOccurrence = async (series: EventSeries, dateTimeIso: string) => {
+    if (!user || !board) return;
+    setOccModalBusy(true);
+    try {
+      await addSingleOccurrence(user, board, series, dateTimeIso, occurrences);
+      setOccModalOpen(false);
+      showToast(t.occurrenceAddedToast(series.name), 'success');
+    } finally {
+      setOccModalBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteOccurrence = async () => {
+    if (!user || !board || !deletingOccurrence) return;
+    setDeleteOccBusy(true);
+    try {
+      const seriesName = seriesMap.get(deletingOccurrence.seriesId)?.name ?? 'Event';
+      await deleteSingleOccurrence(user, board.boardId, deletingOccurrence, seriesName);
+      setDeletingOccurrence(null);
+      showToast(t.occurrenceDeletedToast(seriesName), 'info');
+    } finally {
+      setDeleteOccBusy(false);
     }
   };
 
@@ -881,6 +1081,30 @@ function TrackerWorkspace() {
       showToast(t.boardDeletedToast, 'info');
     } finally {
       setDeleteBoardBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteAdminBoard = async () => {
+    if (!user || !deletingAdminBoard) return;
+    setDeleteAdminBoardBusy(true);
+    try {
+      const deletedId = deletingAdminBoard.boardId;
+      await deleteBoardCascade(user, deletedId);
+      setDeletingAdminBoard(null);
+      if (activeBoardId === deletedId) {
+        const remaining = boardRefs.filter((r) => r.boardId !== deletedId);
+        if (remaining.length > 0) {
+          setActiveBoardId(remaining[0].boardId);
+          setBoardIdInUrl(remaining[0].boardId);
+        } else {
+          setActiveBoardId(null);
+          setBoardIdInUrl(null);
+          autoProvisionedRef.current = false;
+        }
+      }
+      showToast(t.boardDeletedToast, 'info');
+    } finally {
+      setDeleteAdminBoardBusy(false);
     }
   };
 
@@ -1029,8 +1253,19 @@ function TrackerWorkspace() {
             }
           }}
           onCreateBoard={handleCreateNewBoard}
+          onDeleteBoard={(ref) => setDeletingAdminBoard(ref)}
           onSignOut={handleSignOut}
           onNotify={showToast}
+        />
+        <ConfirmModal
+          open={deletingAdminBoard !== null}
+          title={t.deleteBoardTitle(deletingAdminBoard?.title ?? '')}
+          description={t.deleteBoardDesc}
+          confirmLabel={t.deleteBoardConfirm}
+          destructive
+          busy={deleteAdminBoardBusy}
+          onConfirm={handleConfirmDeleteAdminBoard}
+          onCancel={() => setDeletingAdminBoard(null)}
         />
         {toast && (
           <div
@@ -1441,6 +1676,7 @@ function TrackerWorkspace() {
             board={board}
             seriesList={seriesList}
             occurrences={occurrences}
+            seriesComments={seriesComments}
             completedArchive={completedArchive}
             togglingIds={togglingIds}
             onToggleOccurrence={handleToggleOccurrence}
@@ -1449,11 +1685,14 @@ function TrackerWorkspace() {
               setSeriesModalOpen(true);
             }}
             onDeleteSeries={(s) => setDeletingSeries(s)}
+            onOpenSeriesDetails={(s) => setDetailsSeriesId(s.seriesId)}
             onExportSeriesIcs={handleExportIcs}
             onNewSeries={() => {
               setEditingSeries(null);
               setSeriesModalOpen(true);
             }}
+            onAddOccurrence={handleOpenAddOccurrence}
+            onDeleteOccurrence={(occ) => setDeletingOccurrence(occ)}
             onRemoveArchiveItem={handleRemoveArchiveItem}
             onClearArchive={() => setConfirmClearArchive(true)}
           />
@@ -1502,6 +1741,37 @@ function TrackerWorkspace() {
               setEditingSeries(null);
             }}
             onSubmit={handleSaveSeries}
+          />
+
+          <SeriesDetailsModal
+            open={detailsSeriesId !== null}
+            user={user}
+            boardOwnerId={board.ownerId}
+            series={detailsSeriesId ? seriesMap.get(detailsSeriesId) ?? null : null}
+            occurrences={occurrences}
+            comments={seriesComments}
+            onClose={() => setDetailsSeriesId(null)}
+            onEdit={(s) => {
+              setDetailsSeriesId(null);
+              setEditingSeries(s);
+              setSeriesModalOpen(true);
+            }}
+            onDelete={(s) => {
+              setDetailsSeriesId(null);
+              setDeletingSeries(s);
+            }}
+            onExportIcs={(seriesId) => handleExportIcs(seriesId)}
+            onAddComment={handleAddSeriesComment}
+            onDeleteComment={handleDeleteSeriesComment}
+          />
+
+          <OccurrenceModal
+            open={occModalOpen}
+            seriesList={seriesList}
+            defaultDateIso={occModalDefaultIso}
+            busy={occModalBusy}
+            onClose={() => setOccModalOpen(false)}
+            onSubmit={handleAddSingleOccurrence}
           />
 
           <InventoryItemModal
@@ -1583,6 +1853,22 @@ function TrackerWorkspace() {
         busy={deleteBoardBusy}
         onConfirm={handleConfirmDeleteBoard}
         onCancel={() => setConfirmDeleteBoard(false)}
+      />
+
+      <ConfirmModal
+        open={deletingOccurrence !== null}
+        title={t.deleteOccurrenceTitle}
+        description={t.deleteOccurrenceDesc(
+          deletingOccurrence ? seriesMap.get(deletingOccurrence.seriesId)?.name ?? '' : '',
+          deletingOccurrence
+            ? formatDateTimeCompact(deletingOccurrence.scheduledMs, locale, hour12)
+            : ''
+        )}
+        confirmLabel={t.deleteOccurrenceConfirm}
+        destructive
+        busy={deleteOccBusy}
+        onConfirm={handleConfirmDeleteOccurrence}
+        onCancel={() => setDeletingOccurrence(null)}
       />
 
       <ConfirmModal

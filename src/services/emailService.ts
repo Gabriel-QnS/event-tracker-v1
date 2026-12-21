@@ -4,6 +4,8 @@ export interface EmailStatusResponse {
   configured: boolean;
   ownerEmail: string;
   cooldownHours: number;
+  backgroundEnabled?: boolean;
+  intervalMinutes?: number;
 }
 
 export interface NextEventEmailPayload {
@@ -15,6 +17,7 @@ export interface NextEventEmailPayload {
     scheduledLabel: string;
     dayNumber: number;
     intervalHours: number;
+    leadMinutes?: number;
   };
   lang: 'es' | 'en';
 }

@@ -29,8 +29,16 @@ import {
   type InventoryItem,
   type InventoryItemFormInput,
   type Occurrence,
+  type SeriesComment,
   type SeriesFormInput,
+  type SeriesPriority,
 } from '../types/tracker';
+
+const VALID_SERIES_PRIORITIES: readonly SeriesPriority[] = ['low', 'normal', 'high', 'critical'];
+
+function normalizePriority(val: unknown): SeriesPriority {
+  return VALID_SERIES_PRIORITIES.includes(val as SeriesPriority) ? (val as SeriesPriority) : 'normal';
+}
 
 const MS_PER_DAY = 86_400_000;
 
@@ -681,23 +689,36 @@ export async function createEventSeries(
   const slots = computeOccurrenceSlots(startDateIso, intervalHours, durationDays, board.startDateIso);
   const ops: Array<(batch: WriteBatch) => void> = [];
 
+  const description = input.description ? clampString(input.description, SCHEMA_LIMITS.SERIES_DESCRIPTION_MAX) : '';
+  const category = input.category ? clampString(input.category, SCHEMA_LIMITS.SERIES_CATEGORY_MAX) : '';
+  const location = input.location ? clampString(input.location, SCHEMA_LIMITS.SERIES_LOCATION_MAX) : '';
+  const responsible = input.responsible ? clampString(input.responsible, SCHEMA_LIMITS.SERIES_RESPONSIBLE_MAX) : '';
+  const priority = normalizePriority(input.priority);
+
+  const seriesPayload: Record<string, unknown> = {
+    seriesId,
+    boardId: board.boardId,
+    name,
+    intervalHours,
+    startDateIso,
+    durationDays,
+    colorHex,
+    reminderEnabled: Boolean(input.reminderEnabled),
+    reminderOffsetMinutes,
+    occurrenceCount: slots.length,
+    priority,
+    createdByUid: user.uid,
+    createdByName: cleanDisplayName(user),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (description) seriesPayload.description = description;
+  if (category) seriesPayload.category = category;
+  if (location) seriesPayload.location = location;
+  if (responsible) seriesPayload.responsible = responsible;
+
   ops.push((batch) =>
-    batch.set(doc(db, 'boards', board.boardId, 'series', seriesId), {
-      seriesId,
-      boardId: board.boardId,
-      name,
-      intervalHours,
-      startDateIso,
-      durationDays,
-      colorHex,
-      reminderEnabled: Boolean(input.reminderEnabled),
-      reminderOffsetMinutes,
-      occurrenceCount: slots.length,
-      createdByUid: user.uid,
-      createdByName: cleanDisplayName(user),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    })
+    batch.set(doc(db, 'boards', board.boardId, 'series', seriesId), seriesPayload)
   );
 
   for (const slot of slots) {
@@ -764,6 +785,19 @@ export async function updateEventSeries(
     SCHEMA_LIMITS.REMINDER_OFFSET_MAX
   );
 
+  const description = input.description ? clampString(input.description, SCHEMA_LIMITS.SERIES_DESCRIPTION_MAX) : '';
+  const category = input.category ? clampString(input.category, SCHEMA_LIMITS.SERIES_CATEGORY_MAX) : '';
+  const location = input.location ? clampString(input.location, SCHEMA_LIMITS.SERIES_LOCATION_MAX) : '';
+  const responsible = input.responsible ? clampString(input.responsible, SCHEMA_LIMITS.SERIES_RESPONSIBLE_MAX) : '';
+  const priority = normalizePriority(input.priority);
+
+  const metaChanged =
+    description !== (existing.description ?? '') ||
+    category !== (existing.category ?? '') ||
+    location !== (existing.location ?? '') ||
+    responsible !== (existing.responsible ?? '') ||
+    priority !== normalizePriority(existing.priority);
+
   const startDateChanged = startDateIso !== existing.startDateIso;
   const scheduleChanged =
     intervalHours !== existing.intervalHours ||
@@ -773,6 +807,7 @@ export async function updateEventSeries(
   const seriesRef = doc(db, 'boards', board.boardId, 'series', existing.seriesId);
   const isPureRename =
     !scheduleChanged &&
+    !metaChanged &&
     name !== existing.name &&
     colorHex === existing.colorHex &&
     Boolean(input.reminderEnabled) === existing.reminderEnabled &&
@@ -804,6 +839,11 @@ export async function updateEventSeries(
             colorHex,
             reminderEnabled: Boolean(input.reminderEnabled),
             reminderOffsetMinutes,
+            priority,
+            description: description ? description : deleteField(),
+            category: category ? category : deleteField(),
+            location: location ? location : deleteField(),
+            responsible: responsible ? responsible : deleteField(),
             updatedAt: serverTimestamp(),
           })
         );
@@ -811,7 +851,7 @@ export async function updateEventSeries(
           makeLogOp(
             board.boardId,
             'series_updated',
-            `Updated "${name}" appearance or reminder settings.`,
+            `Updated "${name}" properties or reminder settings.`,
             user,
             { seriesId: existing.seriesId }
           )
@@ -954,6 +994,11 @@ export async function updateEventSeries(
         colorHex,
         reminderEnabled: Boolean(input.reminderEnabled),
         reminderOffsetMinutes,
+        priority,
+        description: description ? description : deleteField(),
+        category: category ? category : deleteField(),
+        location: location ? location : deleteField(),
+        responsible: responsible ? responsible : deleteField(),
         occurrenceCount: slots.length,
         updatedAt: serverTimestamp(),
       })
@@ -1011,11 +1056,19 @@ export async function deleteEventSeries(
 ): Promise<void> {
   const path = `boards/${boardId}/series/${series.seriesId}`;
   try {
-    const occSnap = await getDocs(
-      query(collection(db, 'boards', boardId, 'occurrences'), where('seriesId', '==', series.seriesId))
-    );
+    const [occSnap, commentSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, 'boards', boardId, 'occurrences'), where('seriesId', '==', series.seriesId))
+      ),
+      getDocs(
+        query(collection(db, 'boards', boardId, 'seriesComments'), where('seriesId', '==', series.seriesId))
+      ),
+    ]);
     const ops: Array<(batch: WriteBatch) => void> = [];
     for (const d of occSnap.docs) {
+      ops.push((batch) => batch.delete(d.ref));
+    }
+    for (const d of commentSnap.docs) {
       ops.push((batch) => batch.delete(d.ref));
     }
     ops.push((batch) => batch.delete(doc(db, 'boards', boardId, 'series', series.seriesId)));
@@ -1023,7 +1076,7 @@ export async function deleteEventSeries(
       makeLogOp(
         boardId,
         'series_deleted',
-        `Deleted series "${series.name}" and ${occSnap.size} occurrences.`,
+        `Deleted repeatable event "${series.name}" and ${occSnap.size} occurrences.`,
         user,
         { seriesId: series.seriesId }
       )
@@ -1159,20 +1212,32 @@ export async function removeBoardMember(boardId: string, memberUid: string): Pro
 export async function deleteBoardCascade(user: User, boardId: string): Promise<void> {
   const path = `boards/${boardId}`;
   try {
-    const [seriesSnap, occSnap, memberSnap, archiveSnap, invSnap, invImgSnap, mediaSnap, emailSubSnap, msgSnap] =
-      await Promise.all([
-        getDocs(collection(db, 'boards', boardId, 'series')),
-        getDocs(collection(db, 'boards', boardId, 'occurrences')),
-        getDocs(collection(db, 'boards', boardId, 'members')),
-        getDocs(collection(db, 'boards', boardId, 'completedArchive')),
-        getDocs(collection(db, 'boards', boardId, 'inventory')),
-        getDocs(collection(db, 'boards', boardId, 'inventoryImages')),
-        getDocs(collection(db, 'boards', boardId, 'media')),
-        getDocs(collection(db, 'boards', boardId, 'emailSubscriptions')),
-        getDocs(collection(db, 'boards', boardId, 'ownerMessages')),
-      ]);
+    const [
+      seriesSnap,
+      commentSnap,
+      occSnap,
+      memberSnap,
+      archiveSnap,
+      invSnap,
+      invImgSnap,
+      mediaSnap,
+      emailSubSnap,
+      msgSnap,
+    ] = await Promise.all([
+      getDocs(collection(db, 'boards', boardId, 'series')),
+      getDocs(collection(db, 'boards', boardId, 'seriesComments')),
+      getDocs(collection(db, 'boards', boardId, 'occurrences')),
+      getDocs(collection(db, 'boards', boardId, 'members')),
+      getDocs(collection(db, 'boards', boardId, 'completedArchive')),
+      getDocs(collection(db, 'boards', boardId, 'inventory')),
+      getDocs(collection(db, 'boards', boardId, 'inventoryImages')),
+      getDocs(collection(db, 'boards', boardId, 'media')),
+      getDocs(collection(db, 'boards', boardId, 'emailSubscriptions')),
+      getDocs(collection(db, 'boards', boardId, 'ownerMessages')),
+    ]);
     const ops: Array<(batch: WriteBatch) => void> = [];
     for (const d of occSnap.docs) ops.push((batch) => batch.delete(d.ref));
+    for (const d of commentSnap.docs) ops.push((batch) => batch.delete(d.ref));
     for (const d of archiveSnap.docs) ops.push((batch) => batch.delete(d.ref));
     for (const d of invImgSnap.docs) ops.push((batch) => batch.delete(d.ref));
     for (const d of invSnap.docs) ops.push((batch) => batch.delete(d.ref));
@@ -1636,3 +1701,198 @@ export async function saveOwnerMessage(
   }
 }
 
+/**
+ * Add a single custom event occurrence to an existing series without regenerating the series.
+ */
+export async function addSingleOccurrence(
+  user: User,
+  board: Board,
+  series: EventSeries,
+  scheduledDateTimeInput: string,
+  existingOccurrences: Occurrence[]
+): Promise<string> {
+  const cleanIso = normalizeDateTimeIso(scheduledDateTimeInput);
+  const scheduledDate = parseLocalDateTime(cleanIso);
+  const scheduledMs = Math.max(1, Math.round(scheduledDate.getTime()));
+  const boardStartMs = parseLocalDateTime(board.startDateIso).getTime();
+  const dayOffset = Math.floor((scheduledMs - boardStartMs) / MS_PER_DAY);
+  const dayNumber = clampInt(dayOffset + 1, 1, SCHEMA_LIMITS.DURATION_MAX);
+
+  // Pick a valid unique index within [0, 249]
+  const usedIndices = new Set(
+    existingOccurrences
+      .filter((o) => o.seriesId === series.seriesId)
+      .map((o) => o.index)
+  );
+  let nextIndex = 0;
+  for (let i = 0; i < SCHEMA_LIMITS.MAX_OCCURRENCES_PER_SERIES; i++) {
+    if (!usedIndices.has(i)) {
+      nextIndex = i;
+      break;
+    }
+  }
+
+  const occId = generateSafeId('occ', 12);
+  const timeLabel = formatDateTimeCompact(scheduledMs);
+  const ops: Array<(batch: WriteBatch) => void> = [
+    (batch) =>
+      batch.set(doc(db, 'boards', board.boardId, 'occurrences', occId), {
+        occurrenceId: occId,
+        boardId: board.boardId,
+        seriesId: series.seriesId,
+        index: nextIndex,
+        scheduledAtIso: cleanIso,
+        scheduledMs,
+        dayNumber,
+        completed: false,
+        updatedAt: serverTimestamp(),
+      }),
+    makeLogOp(
+      board.boardId,
+      'occurrence_created',
+      `Added single event for "${series.name}" (${timeLabel}, Day ${dayNumber}).`,
+      user,
+      { seriesId: series.seriesId, occurrenceId: occId }
+    ),
+  ];
+
+  try {
+    await commitBatches(ops);
+    return occId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `boards/${board.boardId}/occurrences/${occId}`);
+  }
+}
+
+/**
+ * Remove a single occurrence cell from a board without affecting the rest of its series.
+ */
+export async function deleteSingleOccurrence(
+  user: User,
+  boardId: string,
+  occurrence: Occurrence,
+  seriesName: string
+): Promise<void> {
+  const path = `boards/${boardId}/occurrences/${occurrence.occurrenceId}`;
+  const timeLabel = formatDateTimeCompact(occurrence.scheduledMs);
+  const ops: Array<(batch: WriteBatch) => void> = [
+    (batch) => batch.delete(doc(db, path)),
+    makeLogOp(
+      boardId,
+      'occurrence_deleted',
+      `Removed event "${seriesName}" (${timeLabel}, Day ${occurrence.dayNumber}).`,
+      user,
+      { seriesId: occurrence.seriesId, occurrenceId: occurrence.occurrenceId }
+    ),
+  ];
+  try {
+    await commitBatches(ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Update a board's per-board email reminder lead time in minutes (owner-only, 0 to 10080).
+ */
+export async function updateBoardEmailLeadMinutes(
+  user: User,
+  boardId: string,
+  leadMinutes: number
+): Promise<number> {
+  const safeMinutes = clampInt(
+    Number(leadMinutes) || 0,
+    SCHEMA_LIMITS.EMAIL_LEAD_MIN,
+    SCHEMA_LIMITS.EMAIL_LEAD_MAX
+  );
+  const path = `boards/${boardId}`;
+  const ops: Array<(batch: WriteBatch) => void> = [
+    (batch) =>
+      batch.update(doc(db, path), {
+        emailReminderLeadMinutes: safeMinutes,
+        updatedAt: serverTimestamp(),
+      }),
+    makeLogOp(
+      boardId,
+      'board_updated',
+      `Set email reminder lead time to ${safeMinutes} minute(s) before the next event.`,
+      user
+    ),
+  ];
+  try {
+    await commitBatches(ops);
+    return safeMinutes;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Add a collaborative comment to a repeatable event series.
+ */
+export async function addSeriesComment(
+  user: User,
+  boardId: string,
+  series: EventSeries,
+  rawText: string
+): Promise<string> {
+  const text = clampString(rawText, SCHEMA_LIMITS.SERIES_COMMENT_MAX);
+  if (!text) {
+    throw new Error('Comment text is required.');
+  }
+  const commentId = generateSafeId('cmt', 12);
+  const path = `boards/${boardId}/seriesComments/${commentId}`;
+  const ops: Array<(batch: WriteBatch) => void> = [
+    (batch) =>
+      batch.set(doc(db, path), {
+        commentId,
+        boardId,
+        seriesId: series.seriesId,
+        text,
+        authorUid: user.uid,
+        authorName: cleanDisplayName(user),
+        createdAtMs: Date.now(),
+        createdAt: serverTimestamp(),
+      }),
+    makeLogOp(
+      boardId,
+      'series_comment_added',
+      `Commented on "${series.name}": "${clampString(text, 80)}".`,
+      user,
+      { seriesId: series.seriesId }
+    ),
+  ];
+  try {
+    await commitBatches(ops);
+    return commentId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Delete a comment from a repeatable event series (author or board owner only).
+ */
+export async function deleteSeriesComment(
+  user: User,
+  boardId: string,
+  comment: SeriesComment,
+  seriesName: string
+): Promise<void> {
+  const path = `boards/${boardId}/seriesComments/${comment.commentId}`;
+  const ops: Array<(batch: WriteBatch) => void> = [
+    (batch) => batch.delete(doc(db, path)),
+    makeLogOp(
+      boardId,
+      'series_comment_deleted',
+      `Deleted a comment on "${seriesName}".`,
+      user,
+      { seriesId: comment.seriesId }
+    ),
+  ];
+  try {
+    await commitBatches(ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

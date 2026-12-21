@@ -4,12 +4,20 @@ import {
   Bell,
   CalendarPlus,
   Check,
+  MessageSquare,
   Pencil,
+  Plus,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import type { Board, CompletedArchiveItem, EventSeries, Occurrence } from '../types/tracker';
+import type {
+  Board,
+  CompletedArchiveItem,
+  EventSeries,
+  Occurrence,
+  SeriesComment,
+} from '../types/tracker';
 import { buildDayBuckets, formatDateTimeCompact, formatTimeShort } from '../utils/schedule';
 import { usePreferences } from '../lib/preferences';
 
@@ -17,13 +25,17 @@ interface CalendarGridProps {
   board: Board;
   seriesList: EventSeries[];
   occurrences: Occurrence[];
+  seriesComments: SeriesComment[];
   completedArchive: CompletedArchiveItem[];
   togglingIds: Set<string>;
   onToggleOccurrence: (occ: Occurrence, nextCompleted: boolean) => void;
   onEditSeries: (series: EventSeries) => void;
   onDeleteSeries: (series: EventSeries) => void;
+  onOpenSeriesDetails: (series: EventSeries) => void;
   onExportSeriesIcs: (seriesId?: string) => void;
   onNewSeries: () => void;
+  onAddOccurrence: (dayNumber: number, dateKey: string) => void;
+  onDeleteOccurrence: (occ: Occurrence) => void;
   onRemoveArchiveItem: (archiveId: string) => void;
   onClearArchive: () => void;
 }
@@ -34,13 +46,17 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
   board,
   seriesList,
   occurrences,
+  seriesComments,
   completedArchive,
   togglingIds,
   onToggleOccurrence,
   onEditSeries,
   onDeleteSeries,
+  onOpenSeriesDetails,
   onExportSeriesIcs,
   onNewSeries,
+  onAddOccurrence,
+  onDeleteOccurrence,
   onRemoveArchiveItem,
   onClearArchive,
 }) => {
@@ -54,6 +70,14 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
     [seriesList]
   );
 
+  const commentCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of seriesComments) {
+      map.set(c.seriesId, (map.get(c.seriesId) ?? 0) + 1);
+    }
+    return map;
+  }, [seriesComments]);
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredOccurrences = useMemo(() => {
@@ -63,7 +87,7 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
       if (statusFilter === 'completed' && !occ.completed) return false;
       if (normalizedQuery) {
         const s = seriesMap.get(occ.seriesId);
-        const hay = `${s?.name ?? ''} ${occ.scheduledAtIso} day dia ${occ.dayNumber}`.toLowerCase();
+        const hay = `${s?.name ?? ''} ${s?.category ?? ''} ${s?.responsible ?? ''} ${s?.location ?? ''} ${s?.description ?? ''} ${occ.scheduledAtIso} day dia ${occ.dayNumber}`.toLowerCase();
         if (!hay.includes(normalizedQuery)) return false;
       }
       return true;
@@ -111,7 +135,16 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
           <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
             <span>{t.seriesOverviewTitle(seriesList.length)}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onNewSeries}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-3 text-xs font-medium text-white dark:text-slate-900 transition-colors hover:bg-slate-800 dark:hover:bg-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t.addRepeatableBtn}</span>
+              <span className="sm:hidden">{t.newSeries}</span>
+            </button>
             <button
               type="button"
               onClick={() => onExportSeriesIcs(selectedSeriesId === 'all' ? undefined : selectedSeriesId)}
@@ -142,6 +175,14 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
               const done = items.filter((o) => o.completed).length;
               const left = items.length - done;
               const isSelected = selectedSeriesId === series.seriesId;
+              const commentCount = commentCounts.get(series.seriesId) ?? 0;
+              const priority = series.priority ?? 'normal';
+              const priorityTone =
+                priority === 'critical'
+                  ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                  : priority === 'high'
+                  ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
 
               return (
                 <div
@@ -159,43 +200,75 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                         prev === series.seriesId ? 'all' : series.seriesId
                       )
                     }
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                    className="flex min-w-0 flex-1 flex-col items-start gap-1 text-left cursor-pointer"
                   >
-                    <span
-                      className="h-2.5 w-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: series.colorHex }}
-                    />
-                    <span className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
-                      {series.name}
-                    </span>
-                    <span className="hidden sm:inline text-xs text-slate-400 dark:text-slate-600" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                      {t.everyHours(series.intervalHours)}
-                    </span>
-                    <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-600" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                      {t.leftOfTotal(left, items.length)}
-                    </span>
-                    {series.reminderEnabled && (
-                      <>
-                        <span className="hidden lg:inline text-xs text-slate-400 dark:text-slate-600" aria-hidden="true">
-                          ·
+                    <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: series.colorHex }}
+                      />
+                      <span className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {series.name}
+                      </span>
+                      {priority !== 'normal' && (
+                        <span className={`inline-flex items-center rounded border px-1.5 py-0 text-[10px] font-medium ${priorityTone}`}>
+                          {t.seriesMetaPriorityOptions[priority]}
                         </span>
-                        <span className="hidden lg:inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                          <Bell className="h-3 w-3" />
-                          {series.reminderOffsetMinutes === 0
-                            ? t.atTime
-                            : t.minBefore(series.reminderOffsetMinutes)}
+                      )}
+                      {series.category && (
+                        <span className="hidden sm:inline-flex items-center rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-1.5 py-0 text-[10px] text-slate-600 dark:text-slate-300">
+                          {series.category}
                         </span>
-                      </>
+                      )}
+                      <span className="hidden sm:inline text-xs text-slate-400 dark:text-slate-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {t.everyHours(series.intervalHours)}
+                      </span>
+                      <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {t.leftOfTotal(left, items.length)}
+                      </span>
+                      {series.reminderEnabled && (
+                        <>
+                          <span className="hidden lg:inline text-xs text-slate-400 dark:text-slate-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="hidden lg:inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                            <Bell className="h-3 w-3" />
+                            {series.reminderOffsetMinutes === 0
+                              ? t.atTime
+                              : t.minBefore(series.reminderOffsetMinutes)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {(series.responsible || series.description) && (
+                      <p className="w-full truncate pl-5 text-xs text-slate-500 dark:text-slate-400">
+                        {series.responsible ? `${series.responsible}` : ''}
+                        {series.responsible && series.description ? ' · ' : ''}
+                        {series.description ?? ''}
+                      </p>
                     )}
                   </button>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenSeriesDetails(series)}
+                      title={t.seriesDetailsAria(series.name)}
+                      aria-label={t.seriesDetailsAria(series.name)}
+                      className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-slate-600 dark:text-slate-300 transition-colors hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      <span className="tabular-nums">
+                        {commentCount > 0 ? commentCount : <span className="hidden sm:inline">{t.seriesDetailsBtn}</span>}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => onEditSeries(series)}
@@ -290,13 +363,26 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                 className="flex min-w-[180px] flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
               >
                 <div className="border-b border-slate-200 dark:border-slate-800 px-3.5 py-3">
-                  <div className="flex items-baseline justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                       {t.day} {day.dayNumber}
                     </h3>
-                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                      {totals.done}/{totals.total}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {totals.done}/{totals.total}
+                      </span>
+                      {seriesList.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onAddOccurrence(day.dayNumber, day.dateKey)}
+                          title={t.addSingleEventOnDay(day.dayNumber)}
+                          aria-label={t.addSingleEventOnDay(day.dayNumber)}
+                          className="no-print inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                     {day.shortWeekday}, {day.shortDate}
@@ -338,17 +424,9 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                         : '';
 
                       return (
-                        <button
+                        <div
                           key={occ.occurrenceId}
-                          type="button"
-                          role="checkbox"
-                          aria-checked={occ.completed}
-                          aria-label={`${series.name} ${t.day} ${occ.dayNumber} ${timeText}, ${
-                            occ.completed ? t.doneLabel : isOverdue ? t.overdueLabel : t.dueLabel
-                          }`}
-                          disabled={isBusy}
-                          onClick={() => onToggleOccurrence(occ, !occ.completed)}
-                          className={`group flex min-h-[54px] w-full items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900 dark:focus-visible:outline-slate-100 ${
+                          className={`group relative flex min-h-[54px] w-full items-start gap-1 rounded-lg border transition-colors ${
                             occ.completed
                               ? 'border-slate-100 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-950/60 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800/60'
                               : isNextDue
@@ -358,63 +436,86 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                               : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800/70'
                           } ${isBusy ? 'opacity-60' : ''}`}
                         >
-                          <span
-                            className={`mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded border transition-colors ${
-                              occ.completed
-                                ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
-                                : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 group-hover:border-slate-500 dark:group-hover:border-slate-400'
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={occ.completed}
+                            aria-label={`${series.name} ${t.day} ${occ.dayNumber} ${timeText}, ${
+                              occ.completed ? t.doneLabel : isOverdue ? t.overdueLabel : t.dueLabel
                             }`}
+                            disabled={isBusy}
+                            onClick={() => onToggleOccurrence(occ, !occ.completed)}
+                            className="flex min-w-0 flex-1 items-start gap-2.5 px-2.5 py-2 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900 dark:focus-visible:outline-slate-100 rounded-lg"
                           >
-                            {occ.completed && <Check className="h-3 w-3" strokeWidth={2.75} />}
-                          </span>
+                            <span
+                              className={`mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded border transition-colors ${
+                                occ.completed
+                                  ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                                  : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 group-hover:border-slate-500 dark:group-hover:border-slate-400'
+                              }`}
+                            >
+                              {occ.completed && <Check className="h-3 w-3" strokeWidth={2.75} />}
+                            </span>
 
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className="h-2 w-2 rounded-full shrink-0"
-                                style={{ backgroundColor: series.colorHex }}
-                              />
-                              <span
-                                className={`truncate text-xs font-medium ${
-                                  occ.completed
-                                    ? 'line-through text-slate-500 dark:text-slate-500'
-                                    : 'text-slate-900 dark:text-slate-100'
-                                }`}
-                              >
-                                {series.name}
-                              </span>
-                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="h-2 w-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: series.colorHex }}
+                                />
+                                <span
+                                  className={`truncate text-xs font-medium ${
+                                    occ.completed
+                                      ? 'line-through text-slate-500 dark:text-slate-500'
+                                      : 'text-slate-900 dark:text-slate-100'
+                                  }`}
+                                >
+                                  {series.name}
+                                </span>
+                              </div>
 
-                            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight tabular-nums">
-                              <span className="font-mono text-slate-600 dark:text-slate-400">
-                                {timeText}
-                              </span>
-                              {occ.completed ? (
-                                <span className="text-emerald-700 dark:text-emerald-400 font-medium truncate">
-                                  {t.doneLabel} · {doneTimeText}
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight tabular-nums">
+                                <span className="font-mono text-slate-600 dark:text-slate-400">
+                                  {timeText}
                                 </span>
-                              ) : isNextDue ? (
-                                <span className="text-blue-700 dark:text-blue-400 font-medium">
-                                  {t.nextDueLabel}
-                                </span>
-                              ) : isOverdue ? (
-                                <span className="text-rose-700 dark:text-rose-400 font-medium">
-                                  {t.overdueLabel}
-                                </span>
-                              ) : (
-                                <span className="text-slate-400 dark:text-slate-500">
-                                  {t.dueLabel}
-                                </span>
+                                {occ.completed ? (
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-medium truncate">
+                                    {t.doneLabel} · {doneTimeText}
+                                  </span>
+                                ) : isNextDue ? (
+                                  <span className="text-blue-700 dark:text-blue-400 font-medium">
+                                    {t.nextDueLabel}
+                                  </span>
+                                ) : isOverdue ? (
+                                  <span className="text-rose-700 dark:text-rose-400 font-medium">
+                                    {t.overdueLabel}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 dark:text-slate-500">
+                                    {t.dueLabel}
+                                  </span>
+                                )}
+                              </div>
+
+                              {occ.completed && occ.completedByName && (
+                                <p className="mt-0.5 truncate text-[10px] text-slate-400 dark:text-slate-500">
+                                  {occ.completedByName}
+                                </p>
                               )}
                             </div>
+                          </button>
 
-                            {occ.completed && occ.completedByName && (
-                              <p className="mt-0.5 truncate text-[10px] text-slate-400 dark:text-slate-500">
-                                {occ.completedByName}
-                              </p>
-                            )}
-                          </div>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onDeleteOccurrence(occ)}
+                            title={t.deleteOccurrenceAria(series.name)}
+                            aria-label={t.deleteOccurrenceAria(series.name)}
+                            className="no-print mt-1.5 mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 dark:text-slate-600 opacity-70 transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       );
                     })
                   )}

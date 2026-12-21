@@ -7,6 +7,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import nodemailer from 'nodemailer';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -174,12 +175,35 @@ async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: Next
   }
 }
 
+function formatLeadNotice(leadMinutes: number, lang: 'es' | 'en'): string {
+  const safe = Math.max(0, Math.min(10080, Math.round(leadMinutes)));
+  if (safe === 0) {
+    return lang === 'en' ? 'Reminder sent at event time' : 'Recordatorio enviado al momento del evento';
+  }
+  if (safe % 1440 === 0) {
+    const d = safe / 1440;
+    return lang === 'en'
+      ? `Reminder sent ${d} ${d === 1 ? 'day' : 'days'} before`
+      : `Recordatorio enviado ${d} ${d === 1 ? 'día' : 'días'} antes`;
+  }
+  if (safe % 60 === 0) {
+    const h = safe / 60;
+    return lang === 'en'
+      ? `Reminder sent ${h} ${h === 1 ? 'hour' : 'hours'} before`
+      : `Recordatorio enviado ${h} ${h === 1 ? 'hora' : 'horas'} antes`;
+  }
+  return lang === 'en'
+    ? `Reminder sent ${safe} min before`
+    : `Recordatorio enviado ${safe} min antes`;
+}
+
 function buildNextEventEmailHtml(params: {
   boardTitle: string;
   seriesName: string;
   scheduledLabel: string;
   dayNumber: number;
   intervalHours: number;
+  leadMinutes?: number;
   unsubscribeUrl: string;
   boardUrl: string;
   lang: 'es' | 'en';
@@ -191,6 +215,10 @@ function buildNextEventEmailHtml(params: {
     : 'This is a reminder strictly for your next upcoming scheduled event:';
   const dayLabel = isEs ? `Día ${params.dayNumber}` : `Day ${params.dayNumber}`;
   const everyLabel = isEs ? `Cada ${params.intervalHours}h` : `Every ${params.intervalHours}h`;
+  const leadNotice =
+    typeof params.leadMinutes === 'number'
+      ? formatLeadNotice(params.leadMinutes, isEs ? 'es' : 'en')
+      : '';
   const openBtn = isEs ? 'Abrir tablero' : 'Open board';
   const unsubText = isEs
     ? '¿No deseas recibir estos recordatorios por correo?'
@@ -213,6 +241,7 @@ function buildNextEventEmailHtml(params: {
         <p style="margin:6px 0 0;font-size:17px;font-weight:600;color:#0f172a;">${escapeHtml(params.seriesName)}</p>
         <p style="margin:8px 0 0;font-size:14px;font-weight:500;color:#1e293b;">${escapeHtml(params.scheduledLabel)}</p>
         <p style="margin:4px 0 0;font-size:12px;color:#64748b;">${escapeHtml(dayLabel)} · ${escapeHtml(everyLabel)}</p>
+        ${leadNotice ? `<p style="margin:8px 0 0;font-size:11px;color:#64748b;">${escapeHtml(leadNotice)}</p>` : ''}
       </div>
       <div style="margin-top:20px;">
         <a href="${escapeHtml(params.boardUrl)}" style="display:inline-block;padding:10px 18px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">${escapeHtml(openBtn)}</a>
@@ -240,6 +269,287 @@ const FIRESTORE_DATABASE_ID = (() => {
   }
   return process.env.FIRESTORE_DATABASE_ID || '(default)';
 })();
+
+// Initialize Admin Firestore using Application Default Credentials and explicit database ID.
+const adminDb =
+  FIRESTORE_DATABASE_ID && FIRESTORE_DATABASE_ID !== '(default)'
+    ? getFirestore(adminApp, FIRESTORE_DATABASE_ID)
+    : getFirestore(adminApp);
+
+const BACKGROUND_INTERVAL_MINUTES = (() => {
+  const raw = Number(process.env.EMAIL_CHECK_INTERVAL_MINUTES);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 60) return Math.round(raw);
+  return 10;
+})();
+const BACKGROUND_INTERVAL_MS = BACKGROUND_INTERVAL_MINUTES * 60 * 1000;
+const IAM_BACKOFF_MS = 15 * 60 * 1000;
+const DEFAULT_EMAIL_LEAD_MINUTES = 60;
+
+// In-memory deduplication and IAM readiness tracking for the background reminder sweep.
+const sentAutoReminders = new Set<string>();
+let backgroundSweepInFlight = false;
+let backgroundIamReady = false;
+let backgroundBackoffUntilMs = 0;
+let loggedIamWarning = false;
+
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === 7 || code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('Missing or insufficient permissions');
+}
+
+function formatScheduledForEmail(ms: number, lang: 'es' | 'en'): string {
+  const locale = lang === 'en' ? 'en-US' : 'es-ES';
+  const tz = process.env.APP_TIMEZONE?.trim();
+  try {
+    return new Date(ms).toLocaleString(locale, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+      ...(tz ? { timeZone: tz } : {}),
+    });
+  } catch {
+    return new Date(ms).toLocaleString(locale, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: 'UTC',
+    });
+  }
+}
+
+function resolveBackgroundAppUrl(): string {
+  const envUrl = process.env.APP_URL?.trim();
+  if (envUrl && /^https?:\/\//i.test(envUrl)) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  return `http://localhost:${PORT}`;
+}
+
+async function runBackgroundReminderSweep(): Promise<void> {
+  if (backgroundSweepInFlight) return;
+  const cfg = getSmtpConfig();
+  if (!cfg.configured) return;
+
+  const now = Date.now();
+  if (now < backgroundBackoffUntilMs) return;
+
+  backgroundSweepInFlight = true;
+  try {
+    const boardsSnap = await adminDb.collection('boards').limit(50).get();
+    backgroundIamReady = true;
+    loggedIamWarning = false;
+
+    const transporter = createTransporter();
+    if (!transporter) return;
+
+    const appUrl = resolveBackgroundAppUrl();
+    const lang: 'es' | 'en' = process.env.DEFAULT_EMAIL_LANG === 'en' ? 'en' : 'es';
+
+    for (const boardDoc of boardsSnap.docs) {
+      const boardData = boardDoc.data();
+      const boardId = boardDoc.id;
+      if (!SAFE_ID_PATTERN.test(boardId)) continue;
+
+      const boardTitle = sanitizeHeader(
+        typeof boardData.title === 'string' && boardData.title.trim()
+          ? boardData.title
+          : 'Rastreador de Eventos',
+        80
+      );
+      const ownerId = typeof boardData.ownerId === 'string' && SAFE_ID_PATTERN.test(boardData.ownerId)
+        ? boardData.ownerId
+        : 'system';
+      const rawLead = boardData.emailReminderLeadMinutes;
+      const leadMinutes =
+        typeof rawLead === 'number' && Number.isFinite(rawLead)
+          ? Math.max(0, Math.min(10080, Math.round(rawLead)))
+          : DEFAULT_EMAIL_LEAD_MINUTES;
+
+      // Read only uncompleted occurrences (keeps Firestore read usage minimal)
+      const occSnap = await adminDb
+        .collection('boards')
+        .doc(boardId)
+        .collection('occurrences')
+        .where('completed', '==', false)
+        .limit(300)
+        .get();
+
+      if (occSnap.empty) continue;
+
+      const upcoming = occSnap.docs
+        .map((d) => d.data())
+        .filter((o) => typeof o.scheduledMs === 'number' && o.scheduledMs >= now - BACKGROUND_INTERVAL_MS)
+        .sort((a, b) => Number(a.scheduledMs) - Number(b.scheduledMs));
+
+      if (upcoming.length === 0) continue;
+
+      const nextOcc = upcoming[0];
+      const occId = typeof nextOcc.occurrenceId === 'string' ? nextOcc.occurrenceId : '';
+      const seriesId = typeof nextOcc.seriesId === 'string' ? nextOcc.seriesId : '';
+      const scheduledMs = Number(nextOcc.scheduledMs);
+      const dayNumber = Math.max(1, Math.min(31, Math.round(Number(nextOcc.dayNumber) || 1)));
+      if (!occId || !seriesId || !SAFE_ID_PATTERN.test(seriesId)) continue;
+
+      const triggerMs = scheduledMs - leadMinutes * 60_000;
+      if (now < triggerMs || now > scheduledMs + BACKGROUND_INTERVAL_MS) continue;
+
+      const dedupeKey = `${boardId}::${occId}::${leadMinutes}`;
+      if (sentAutoReminders.has(dedupeKey)) continue;
+
+      const [seriesSnap, authSnap, subsSnap] = await Promise.all([
+        adminDb.collection('boards').doc(boardId).collection('series').doc(seriesId).get(),
+        adminDb.collection('boards').doc(boardId).collection('authorizedEmails').limit(100).get(),
+        adminDb.collection('boards').doc(boardId).collection('emailSubscriptions').limit(100).get(),
+      ]);
+
+      if (!seriesSnap.exists) {
+        sentAutoReminders.add(dedupeKey);
+        continue;
+      }
+
+      const seriesData = seriesSnap.data() ?? {};
+      const seriesName = sanitizeHeader(
+        typeof seriesData.name === 'string' && seriesData.name.trim() ? seriesData.name : 'Evento',
+        60
+      );
+      const intervalHours = Math.max(1, Math.min(168, Number(seriesData.intervalHours) || 1));
+
+      const subsMap = new Map<string, { subscribed: boolean; lastSentAtMs: number }>();
+      for (const sDoc of subsSnap.docs) {
+        const sData = sDoc.data();
+        const email = normalizeEmail(typeof sData.email === 'string' ? sData.email : sDoc.id);
+        if (!EMAIL_PATTERN.test(email)) continue;
+        subsMap.set(email, {
+          subscribed: sData.subscribed !== false,
+          lastSentAtMs: typeof sData.lastSentAtMs === 'number' ? sData.lastSentAtMs : 0,
+        });
+      }
+
+      const recipients = authSnap.docs
+        .map((aDoc) => {
+          const aData = aDoc.data();
+          return normalizeEmail(typeof aData.email === 'string' ? aData.email : aDoc.id);
+        })
+        .filter((email) => {
+          if (!EMAIL_PATTERN.test(email)) return false;
+          if (unsubscribedKeys.has(`${boardId}::${email}`)) return false;
+          const sub = subsMap.get(email);
+          if (sub && !sub.subscribed) return false;
+          // Cross-restart deduplication: do not resend if already sent since triggerMs
+          if (sub && sub.lastSentAtMs >= triggerMs) return false;
+          return true;
+        });
+
+      if (recipients.length === 0) {
+        sentAutoReminders.add(dedupeKey);
+        continue;
+      }
+
+      const scheduledLabel = formatScheduledForEmail(scheduledMs, lang);
+      const boardUrl = `${appUrl}/?boardId=${encodeURIComponent(boardId)}`;
+      const delivered: string[] = [];
+
+      for (const recipientEmail of recipients) {
+        const token = signUnsubscribeToken(boardId, recipientEmail);
+        const unsubscribeUrl = `${appUrl}/api/email/unsubscribe?token=${encodeURIComponent(token)}`;
+        const subject =
+          lang === 'es'
+            ? `Siguiente evento: ${seriesName} — ${scheduledLabel}`
+            : `Next event: ${seriesName} — ${scheduledLabel}`;
+        const leadLine = `\n${formatLeadNotice(leadMinutes, lang)}`;
+        const textBody =
+          lang === 'es'
+            ? `Rastreador de Eventos — Recordatorio del siguiente evento\n\nTablero: ${boardTitle}\nEvento: ${seriesName}\nHorario: ${scheduledLabel} (Día ${dayNumber} · Cada ${intervalHours}h)${leadLine}\n\nAbrir tablero: ${boardUrl}\n\nPara desuscribirte de estos recordatorios: ${unsubscribeUrl}`
+            : `Rastreador de Eventos — Next event reminder\n\nBoard: ${boardTitle}\nEvent: ${seriesName}\nTime: ${scheduledLabel} (Day ${dayNumber} · Every ${intervalHours}h)${leadLine}\n\nOpen board: ${boardUrl}\n\nTo unsubscribe from these reminders: ${unsubscribeUrl}`;
+        const htmlBody = buildNextEventEmailHtml({
+          boardTitle,
+          seriesName,
+          scheduledLabel,
+          dayNumber,
+          intervalHours,
+          leadMinutes,
+          unsubscribeUrl,
+          boardUrl,
+          lang,
+        });
+
+        try {
+          await transporter.sendMail({
+            from: sanitizeHeader(cfg.from, 160),
+            to: recipientEmail,
+            subject: sanitizeHeader(subject, 160),
+            text: textBody,
+            html: htmlBody,
+            headers: {
+              'List-Unsubscribe': `<${unsubscribeUrl}>`,
+            },
+          });
+          delivered.push(recipientEmail);
+        } catch (err) {
+          console.error('Background email send failed:', err instanceof Error ? err.message : err);
+        }
+      }
+
+      if (delivered.length > 0) {
+        const batch = adminDb.batch();
+        const sentAtMs = Date.now();
+        for (const email of delivered) {
+          const subRef = adminDb
+            .collection('boards')
+            .doc(boardId)
+            .collection('emailSubscriptions')
+            .doc(email);
+          batch.set(
+            subRef,
+            {
+              email,
+              boardId,
+              subscribed: true,
+              lastSentAtMs: sentAtMs,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        const logId = `log_${crypto.randomBytes(6).toString('hex')}`;
+        const logRef = adminDb.collection('boards').doc(boardId).collection('logs').doc(logId);
+        batch.set(logRef, {
+          logId,
+          boardId,
+          action: 'email_reminder_sent',
+          summary: `Sent automatic next-event reminder for "${seriesName}" to ${delivered.length} account(s).`.slice(0, 240),
+          actorUid: ownerId,
+          actorName: 'Sistema automático',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        await batch.commit();
+      }
+
+      sentAutoReminders.add(dedupeKey);
+    }
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      backgroundIamReady = false;
+      backgroundBackoffUntilMs = Date.now() + IAM_BACKOFF_MS;
+      if (!loggedIamWarning) {
+        loggedIamWarning = true;
+        console.warn(
+          'Background reminder scheduler paused: Firestore IAM access denied. Grant roles/datastore.user to enable automatic server-side email reminders.'
+        );
+      }
+    } else {
+      console.error('Background reminder sweep error:', err instanceof Error ? err.message : err);
+    }
+  } finally {
+    backgroundSweepInFlight = false;
+  }
+}
 
 async function fetchFirestoreDocAsUser(
   docPath: string,
@@ -291,6 +601,8 @@ async function startServer() {
       configured: cfg.configured,
       ownerEmail: getOwnerEmail(),
       cooldownHours: 12,
+      backgroundEnabled: cfg.configured && backgroundIamReady,
+      intervalMinutes: BACKGROUND_INTERVAL_MINUTES,
     });
   });
 
@@ -311,6 +623,7 @@ async function startServer() {
         scheduledLabel?: unknown;
         dayNumber?: unknown;
         intervalHours?: unknown;
+        leadMinutes?: unknown;
       };
       lang?: unknown;
     };
@@ -369,6 +682,10 @@ async function startServer() {
     const safeScheduled = sanitizeHeader(nextEvent.scheduledLabel, 80);
     const safeDay = Math.max(1, Math.min(31, Math.round(Number(nextEvent.dayNumber) || 1)));
     const safeInterval = Math.max(1, Math.min(168, Number(nextEvent.intervalHours) || 1));
+    const safeLeadMinutes =
+      typeof nextEvent.leadMinutes === 'number' && Number.isFinite(nextEvent.leadMinutes)
+        ? Math.max(0, Math.min(10080, Math.round(nextEvent.leadMinutes)))
+        : undefined;
     const safeLang = lang === 'en' ? 'en' : 'es';
 
     const appUrl = resolveAppUrl(req);
@@ -397,10 +714,15 @@ async function startServer() {
         ? `Siguiente evento: ${safeSeriesName} — ${safeScheduled}`
         : `Next event: ${safeSeriesName} — ${safeScheduled}`;
 
+    const leadLine =
+      typeof safeLeadMinutes === 'number'
+        ? `\n${formatLeadNotice(safeLeadMinutes, safeLang)}`
+        : '';
+
     const textBody =
       safeLang === 'es'
-        ? `Rastreador de Eventos — Recordatorio del siguiente evento\n\nTablero: ${safeBoardTitle}\nEvento: ${safeSeriesName}\nHorario: ${safeScheduled} (Día ${safeDay} · Cada ${safeInterval}h)\n\nAbrir tablero: ${boardUrl}\n\nPara desuscribirte de estos recordatorios: ${unsubscribeUrl}`
-        : `Rastreador de Eventos — Next event reminder\n\nBoard: ${safeBoardTitle}\nEvent: ${safeSeriesName}\nTime: ${safeScheduled} (Day ${safeDay} · Every ${safeInterval}h)\n\nOpen board: ${boardUrl}\n\nTo unsubscribe from these reminders: ${unsubscribeUrl}`;
+        ? `Rastreador de Eventos — Recordatorio del siguiente evento\n\nTablero: ${safeBoardTitle}\nEvento: ${safeSeriesName}\nHorario: ${safeScheduled} (Día ${safeDay} · Cada ${safeInterval}h)${leadLine}\n\nAbrir tablero: ${boardUrl}\n\nPara desuscribirte de estos recordatorios: ${unsubscribeUrl}`
+        : `Rastreador de Eventos — Next event reminder\n\nBoard: ${safeBoardTitle}\nEvent: ${safeSeriesName}\nTime: ${safeScheduled} (Day ${safeDay} · Every ${safeInterval}h)${leadLine}\n\nOpen board: ${boardUrl}\n\nTo unsubscribe from these reminders: ${unsubscribeUrl}`;
 
     const htmlBody = buildNextEventEmailHtml({
       boardTitle: safeBoardTitle,
@@ -408,6 +730,7 @@ async function startServer() {
       scheduledLabel: safeScheduled,
       dayNumber: safeDay,
       intervalHours: safeInterval,
+      leadMinutes: safeLeadMinutes,
       unsubscribeUrl,
       boardUrl,
       lang: safeLang,
@@ -432,7 +755,7 @@ async function startServer() {
   });
 
   // One-click unsubscribe link embedded inside every reminder email
-  app.get('/api/email/unsubscribe', (req: Request, res: Response) => {
+  app.get('/api/email/unsubscribe', async (req: Request, res: Response) => {
     const rawToken = typeof req.query.token === 'string' ? req.query.token : '';
     const verified = verifyUnsubscribeToken(rawToken);
 
@@ -445,6 +768,25 @@ async function startServer() {
     }
 
     unsubscribedKeys.add(`${verified.b}::${verified.e}`);
+    // Best-effort persistence directly to Firestore when IAM access is granted
+    try {
+      await adminDb
+        .collection('boards')
+        .doc(verified.b)
+        .collection('emailSubscriptions')
+        .doc(verified.e)
+        .set(
+          {
+            email: verified.e,
+            boardId: verified.b,
+            subscribed: false,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+    } catch {
+      // Fallback remains in unsubscribedKeys cache and syncs on next signed-in visit
+    }
     const appUrl = resolveAppUrl(req);
     const returnUrl = `${appUrl}/?boardId=${encodeURIComponent(verified.b)}&emailUnsub=1`;
 
@@ -639,6 +981,15 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Rastreador de Eventos server listening on http://localhost:${PORT}`);
+    // Start low-frequency server-side reminder scheduler (no browser tab required once IAM is granted).
+    const initialTimer = setTimeout(() => {
+      void runBackgroundReminderSweep();
+    }, 15_000);
+    initialTimer.unref();
+    const intervalTimer = setInterval(() => {
+      void runBackgroundReminderSweep();
+    }, BACKGROUND_INTERVAL_MS);
+    intervalTimer.unref();
   });
 }
 

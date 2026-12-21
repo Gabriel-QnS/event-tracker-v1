@@ -18,6 +18,11 @@ export const SCHEMA_LIMITS = {
   DISPLAY_NAME_MAX: 80,
   BOARD_TITLE_MAX: 80,
   SERIES_NAME_MAX: 60,
+  SERIES_DESCRIPTION_MAX: 500,
+  SERIES_CATEGORY_MAX: 40,
+  SERIES_LOCATION_MAX: 120,
+  SERIES_RESPONSIBLE_MAX: 80,
+  SERIES_COMMENT_MAX: 500,
   LOG_SUMMARY_MAX: 240,
   ISO_DATETIME_PATTERN: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/,
   HEX_COLOR_PATTERN: /^#[0-9a-fA-F]{6}$/,
@@ -27,6 +32,8 @@ export const SCHEMA_LIMITS = {
   DURATION_MAX: 31,
   REMINDER_OFFSET_MIN: 0,
   REMINDER_OFFSET_MAX: 180,
+  EMAIL_LEAD_MIN: 0,
+  EMAIL_LEAD_MAX: 10080,
   MAX_OCCURRENCES_PER_SERIES: 250,
   INVENTORY_NAME_MAX: 80,
   INVENTORY_UNIT_MAX: 30,
@@ -40,6 +47,7 @@ export const SCHEMA_LIMITS = {
 
 export const DEFAULT_START_ISO = '2026-12-19T00:00:00';
 export const DEFAULT_DURATION_DAYS = 7;
+export const DEFAULT_EMAIL_LEAD_MINUTES = 60;
 
 export const SERIES_COLORS = [
   { hex: '#2563eb', label: 'Cobalt' },
@@ -59,8 +67,12 @@ export type AuditAction =
   | 'series_renamed'
   | 'series_updated'
   | 'series_deleted'
+  | 'series_comment_added'
+  | 'series_comment_deleted'
   | 'occurrence_completed'
   | 'occurrence_unchecked'
+  | 'occurrence_created'
+  | 'occurrence_deleted'
   | 'member_authorized'
   | 'member_revoked'
   | 'access_denied'
@@ -86,6 +98,7 @@ export interface Board {
   startDateIso: string;
   durationDays: number;
   shareEnabled: boolean;
+  emailReminderLeadMinutes?: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -120,6 +133,8 @@ export interface BoardMember {
   joinedAt?: Timestamp | null;
 }
 
+export type SeriesPriority = 'low' | 'normal' | 'high' | 'critical';
+
 export interface EventSeries {
   seriesId: string;
   boardId: string;
@@ -131,10 +146,26 @@ export interface EventSeries {
   reminderEnabled: boolean;
   reminderOffsetMinutes: number;
   occurrenceCount: number;
+  description?: string;
+  category?: string;
+  location?: string;
+  priority?: SeriesPriority;
+  responsible?: string;
   createdByUid: string;
   createdByName: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface SeriesComment {
+  commentId: string;
+  boardId: string;
+  seriesId: string;
+  text: string;
+  authorUid: string;
+  authorName: string;
+  createdAtMs: number;
+  createdAt?: Timestamp | null;
 }
 
 export interface Occurrence {
@@ -190,6 +221,11 @@ export interface SeriesFormInput {
   colorHex: string;
   reminderEnabled: boolean;
   reminderOffsetMinutes: number;
+  description?: string;
+  category?: string;
+  location?: string;
+  priority?: SeriesPriority;
+  responsible?: string;
   shiftEntireBoard?: boolean;
 }
 

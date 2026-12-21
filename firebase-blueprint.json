@@ -126,6 +126,10 @@
         "shareEnabled": {
           "type": "boolean"
         },
+        "emailReminderLeadMinutes": {
+          "type": "integer",
+          "description": "Minutes before the next upcoming event to send email reminders (0 to 10080; default 60)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -292,6 +296,31 @@
           "type": "integer",
           "description": "Total generated occurrence cells (1 to 250)."
         },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional description, instructions, or general notes for this repeatable event."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional short category or tag."
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional location, room, or link."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "normal", "high", "critical"],
+          "description": "Priority level for this repeatable event."
+        },
+        "responsible": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional assigned person or team responsible for this repeatable event."
+        },
         "createdByUid": {
           "type": "string",
           "minLength": 1,
@@ -428,8 +457,12 @@
             "series_renamed",
             "series_updated",
             "series_deleted",
+            "series_comment_added",
+            "series_comment_deleted",
             "occurrence_completed",
             "occurrence_unchecked",
+            "occurrence_created",
+            "occurrence_deleted",
             "member_authorized",
             "member_revoked",
             "access_denied",
@@ -834,6 +867,64 @@
         "sentAtMs",
         "sentAt"
       ]
+    },
+    "SeriesComment": {
+      "title": "SeriesComment",
+      "description": "Collaborative comment attached to a repeatable event series on a board.",
+      "type": "object",
+      "properties": {
+        "commentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seriesId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "commentId",
+        "boardId",
+        "seriesId",
+        "text",
+        "authorUid",
+        "authorName",
+        "createdAtMs",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -896,6 +987,10 @@
     "/boards/{boardId}/ownerMessages/{senderUid}": {
       "schema": { "$ref": "#/entities/OwnerMessage" },
       "description": "Latest message from an approved user to the board owner, enforced at 1 per 12 hours."
+    },
+    "/boards/{boardId}/seriesComments/{commentId}": {
+      "schema": { "$ref": "#/entities/SeriesComment" },
+      "description": "Threaded collaborative comments belonging to repeatable event series on a board."
     },
     "/boards/{boardId}/logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

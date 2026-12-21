@@ -126,6 +126,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'boardId', 'title', 'ownerId', 'createdByName',
           'startDateIso', 'durationDays', 'shareEnabled',
+          'emailReminderLeadMinutes',
           'createdAt', 'updatedAt'
         ])
         && data.boardId == boardId
@@ -136,6 +137,7 @@ service cloud.firestore {
         && isIsoDateTimeLocal(data.startDateIso)
         && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 31
         && data.shareEnabled is bool
+        && (!('emailReminderLeadMinutes' in data) || (data.emailReminderLeadMinutes is int && data.emailReminderLeadMinutes >= 0 && data.emailReminderLeadMinutes <= 10080))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -182,7 +184,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'seriesId', 'boardId', 'name', 'intervalHours', 'startDateIso',
           'durationDays', 'colorHex', 'reminderEnabled', 'reminderOffsetMinutes',
-          'occurrenceCount', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+          'occurrenceCount', 'description', 'category', 'location', 'priority',
+          'responsible', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
         ])
         && data.seriesId == seriesId
         && isValidId(data.seriesId)
@@ -197,10 +200,37 @@ service cloud.firestore {
         && data.reminderEnabled is bool
         && data.reminderOffsetMinutes is int && data.reminderOffsetMinutes >= 0 && data.reminderOffsetMinutes <= 180
         && data.occurrenceCount is int && data.occurrenceCount >= 1 && data.occurrenceCount <= 250
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 40))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 120))
+        && (!('priority' in data) || (data.priority is string && data.priority in ['low', 'normal', 'high', 'critical']))
+        && (!('responsible' in data) || (data.responsible is string && data.responsible.size() <= 80))
         && isValidId(data.createdByUid)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSeriesComment(data, boardId, commentId) {
+      return data.keys().hasAll([
+          'commentId', 'boardId', 'seriesId', 'text',
+          'authorUid', 'authorName', 'createdAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'commentId', 'boardId', 'seriesId', 'text',
+          'authorUid', 'authorName', 'createdAtMs', 'createdAt'
+        ])
+        && data.commentId == commentId
+        && isValidId(data.commentId)
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && isValidId(data.seriesId)
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && data.authorUid == request.auth.uid
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.createdAt == request.time;
     }
 
     function isValidOccurrence(data, boardId, occurrenceId) {
@@ -255,7 +285,9 @@ service cloud.firestore {
         && data.action in [
           'board_created', 'board_updated',
           'series_created', 'series_renamed', 'series_updated', 'series_deleted',
+          'series_comment_added', 'series_comment_deleted',
           'occurrence_completed', 'occurrence_unchecked',
+          'occurrence_created', 'occurrence_deleted',
           'member_authorized', 'member_revoked', 'access_denied',
           'inventory_created', 'inventory_updated', 'inventory_deleted',
           'email_reminder_sent', 'owner_message_sent'
@@ -495,8 +527,10 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['shareEnabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['emailReminderLeadMinutes', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['startDateIso', 'durationDays', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'startDateIso', 'durationDays', 'shareEnabled', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'startDateIso', 'durationDays', 'shareEnabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'startDateIso', 'durationDays', 'shareEnabled', 'emailReminderLeadMinutes', 'updatedAt'])
         );
 
       allow delete: if isVerifiedUser()
@@ -624,11 +658,14 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['startDateIso', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'colorHex', 'reminderEnabled', 'reminderOffsetMinutes', 'updatedAt'
+              'name', 'colorHex', 'reminderEnabled', 'reminderOffsetMinutes',
+              'description', 'category', 'location', 'priority', 'responsible',
+              'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'intervalHours', 'startDateIso', 'durationDays',
               'colorHex', 'reminderEnabled', 'reminderOffsetMinutes',
+              'description', 'category', 'location', 'priority', 'responsible',
               'occurrenceCount', 'updatedAt'
             ])
           );
@@ -636,6 +673,27 @@ service cloud.firestore {
           && isValidId(boardId)
           && isValidId(seriesId)
           && canAccessBoard(boardId);
+      }
+
+      // Threaded Comments on Repeatable Event Series
+      match /seriesComments/{commentId} {
+        allow get: if isSignedIn() && isValidId(boardId) && isValidId(commentId) && canAccessBoard(boardId);
+        allow list: if isSignedIn() && canAccessBoard(boardId);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(commentId)
+          && canAccessBoard(boardId)
+          && isValidSeriesComment(incoming(), boardId, commentId)
+          && exists(/databases/$(database)/documents/boards/$(boardId)/series/$(incoming().seriesId));
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(commentId)
+          && (
+            isBoardOwner(boardId) ||
+            (canAccessBoard(boardId) && existing().authorUid == request.auth.uid) ||
+            (canAccessBoard(boardId) && !existsAfter(/databases/$(database)/documents/boards/$(boardId)/series/$(existing().seriesId)))
+          );
       }
 
       // Occurrence Cells

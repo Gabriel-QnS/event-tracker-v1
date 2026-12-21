@@ -6,3 +6,20 @@ coverage/
 *.log
 .env*
 !.env.example
+*.local
+
+# Firebase configuration & local emulator/CLI state
+firebase-applet-config.json
+!firebase-applet-config.example.json
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# Service account credentials & private keys (never commit)
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey*.json
+*.pem
+*.key
+

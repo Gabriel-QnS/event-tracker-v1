@@ -37,6 +37,7 @@ interface AdminAccessScreenProps {
   ownedBoardRefs: BoardRef[];
   onEnterWorkspace: (boardId?: string) => void;
   onCreateBoard: () => Promise<void>;
+  onDeleteBoard: (boardRef: BoardRef) => void;
   onSignOut: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'warning') => void;
 }
@@ -52,6 +53,7 @@ export const AdminAccessScreen: React.FC<AdminAccessScreenProps> = ({
   ownedBoardRefs,
   onEnterWorkspace,
   onCreateBoard,
+  onDeleteBoard,
   onSignOut,
   onNotify,
 }) => {
@@ -500,13 +502,24 @@ export const AdminAccessScreen: React.FC<AdminAccessScreenProps> = ({
                             {pendCount > 0 ? ` · ${pendCount} pending` : ''}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onEnterWorkspace(ref.boardId)}
-                          className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {t.openWorkspaceBtn}
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onEnterWorkspace(ref.boardId)}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-3 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {t.openWorkspaceBtn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteBoard(ref)}
+                            title={t.deleteBoard}
+                            aria-label={`${t.deleteBoard}: ${ref.title}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </li>
                     );
                   })}
