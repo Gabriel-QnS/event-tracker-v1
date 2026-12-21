@@ -1,5 +1,7 @@
 # CadenceGrid — Rastreador de Eventos
 
+![CadenceGrid — Banner de cuidado y coordinación colaborativa](./src/assets/images/cadencegrid_banner_1797824003190.jpg)
+
 > Aplicación web full-stack colaborativa para gestionar **eventos secuenciales y repetibles**, **control de inventario con imágenes**, **analíticas de cumplimiento**, **recordatorios automáticos por correo electrónico** y **aislamiento multi-tenant estricto** con Firebase Auth, Cloud Firestore y Express.
 
 ![React](https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white)
@@ -13,9 +15,15 @@
 
 ## Contexto de creación
 
-**CadenceGrid** (mostrado en español como **Rastreador de Eventos**) nació como una herramienta práctica para coordinar rutinas y operaciones por intervalos (por ejemplo, tareas cada *X* horas durante varios días) entre varias cuentas de Google sin perder historial ni control de recursos.
+Esta aplicación nació de una necesidad muy real dentro de mi familia. Mi tía atraviesa una infección de partes blandas y, por la situación en Venezuela, tuvimos que organizar gran parte de su cuidado y logística directamente en casa.
 
-El proyecto evolucionó de forma iterativa resolviendo necesidades reales de uso:
+Al principio intentamos coordinarnos entre sus hijos y yo por distintos chats: cada quien con horarios complicados, tratando de no perder la pista de qué dosis o paso del tratamiento ya se había cumplido, cuándo tocaba el siguiente y qué insumos o medicinas quedaban por comprar. Cuando la información se reparte en mensajes sueltos, es muy fácil equivocarse, duplicar compras o perder visibilidad de cómo va todo.
+
+Por eso decidí construir **CadenceGrid (Rastreador de Eventos)**: un único centro de información compartido donde toda la familia pueda ver en tiempo real en qué punto está el tratamiento, confirmar cada paso completado, recibir recordatorios del próximo evento y llevar el inventario exacto de lo disponible, usado y faltante.
+
+Hoy el proyecto sigue vivo y evolucionando a medida que aparecen nuevas necesidades en el día a día. Apoyarme en herramientas de inteligencia artificial me permite iterar muy rápido, probar mejoras reales con la familia y seguir convirtiendo un problema cotidiano difícil en una herramienta clara, segura y útil.
+
+### Evolución técnica del proyecto
 
 1. **Seguimiento colaborativo secuencial**: calendario por días con series repetibles independientes, marcado en tiempo real, alertas en navegador, exportación `.ics` y métricas de puntualidad/rachas.
 2. **Aislamiento estricto por propietario**: consola especial de administración para el propietario principal y tableros privados independientes para cada usuario con aprobación explícita de cuentas de Google.
