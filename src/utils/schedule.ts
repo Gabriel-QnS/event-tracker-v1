@@ -113,6 +113,29 @@ export function formatBoardWindowLabel(
   return `${start.toLocaleDateString(locale, opts)} – ${end.toLocaleDateString(locale, opts)}`;
 }
 
+export function getEffectiveCompletedMs(occ: Occurrence): number | undefined {
+  if (typeof occ.completedAtMs === 'number' && occ.completedAtMs > 0) {
+    return occ.completedAtMs;
+  }
+  const ts = occ.completedAt?.toMillis?.();
+  return typeof ts === 'number' && ts > 0 ? ts : undefined;
+}
+
+export function formatSignedDurationMs(deltaMs: number): string {
+  const totalMinutes = Math.round(deltaMs / MS_PER_MINUTE);
+  if (totalMinutes === 0) return '0m';
+  const sign = totalMinutes > 0 ? '+' : '-';
+  const absMins = Math.abs(totalMinutes);
+  const days = Math.floor(absMins / (60 * 24));
+  const hours = Math.floor((absMins % (60 * 24)) / 60);
+  const mins = absMins % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (mins > 0) parts.push(`${mins}m`);
+  return `${sign}${parts.join(' ')}`;
+}
+
 export function generateSafeId(prefix: string, length = 12): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   const bytes = new Uint8Array(length);
@@ -240,7 +263,7 @@ export function computeSeriesAnalytics(
     const graceMs = ON_TIME_WINDOW_MINUTES * MS_PER_MINUTE;
     let onTimeCount = 0;
     for (const o of completedItems) {
-      const doneMs = o.completedAt?.toMillis?.() ?? o.completedAtMs ?? o.scheduledMs;
+      const doneMs = getEffectiveCompletedMs(o) ?? o.scheduledMs;
       if (Math.abs(doneMs - o.scheduledMs) <= graceMs) {
         onTimeCount += 1;
       }
@@ -414,9 +437,10 @@ export function buildCsvContent(
     .sort((a, b) => a.scheduledMs - b.scheduledMs)
     .map((occ) => {
       const series = seriesMap.get(occ.seriesId);
-      const doneMs = occ.completedAt?.toMillis?.() ?? occ.completedAtMs;
+      const doneMs = getEffectiveCompletedMs(occ);
+      const hasRecordedTime = occ.completedTimeRecorded !== false;
       const isOnTime =
-        occ.completed && doneMs !== undefined
+        occ.completed && hasRecordedTime && doneMs !== undefined
           ? Math.abs(doneMs - occ.scheduledMs) <= ON_TIME_WINDOW_MINUTES * MS_PER_MINUTE
             ? 'Yes'
             : 'No'
@@ -429,7 +453,7 @@ export function buildCsvContent(
         occ.scheduledAtIso.replace('T', ' '),
         occ.completed ? 'Completed' : 'Remaining',
         occ.completed ? occ.completedByName ?? '' : '',
-        occ.completed && doneMs ? new Date(doneMs).toISOString() : '',
+        occ.completed && hasRecordedTime && doneMs ? new Date(doneMs).toISOString() : '',
         isOnTime,
       ].map(escapeCsvCell);
     });

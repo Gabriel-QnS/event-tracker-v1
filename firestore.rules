@@ -241,7 +241,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'occurrenceId', 'boardId', 'seriesId', 'index',
           'scheduledAtIso', 'scheduledMs', 'dayNumber', 'completed',
-          'completedAt', 'completedAtMs', 'completedByUid', 'completedByName', 'updatedAt'
+          'completedAt', 'completedAtMs', 'completedTimeRecorded', 'completedByUid', 'completedByName', 'updatedAt'
         ])
         && data.occurrenceId == occurrenceId
         && isValidId(data.occurrenceId)
@@ -258,12 +258,14 @@ service cloud.firestore {
           (data.completed == true
             && 'completedAt' in data && data.completedAt is timestamp
             && 'completedAtMs' in data && data.completedAtMs is int && data.completedAtMs > 0
+            && (!('completedTimeRecorded' in data) || data.completedTimeRecorded is bool)
             && 'completedByUid' in data && isValidId(data.completedByUid)
             && 'completedByName' in data && data.completedByName is string && data.completedByName.size() >= 1 && data.completedByName.size() <= 80
           ) || (
             data.completed == false
             && !('completedAt' in data)
             && !('completedAtMs' in data)
+            && !('completedTimeRecorded' in data)
             && !('completedByUid' in data)
             && !('completedByName' in data)
           )
@@ -287,7 +289,7 @@ service cloud.firestore {
           'series_created', 'series_renamed', 'series_updated', 'series_deleted',
           'series_comment_added', 'series_comment_deleted',
           'occurrence_completed', 'occurrence_unchecked',
-          'occurrence_created', 'occurrence_deleted',
+          'occurrence_created', 'occurrence_rescheduled', 'occurrence_deleted',
           'member_authorized', 'member_revoked', 'access_denied',
           'inventory_created', 'inventory_updated', 'inventory_deleted',
           'email_reminder_sent', 'owner_message_sent'
@@ -424,6 +426,22 @@ service cloud.firestore {
         && data.deliveryStatus in ['sent', 'saved_only']
         && data.sentAtMs is int && data.sentAtMs > 0
         && data.sentAt == request.time;
+    }
+
+    function isValidPushSubscription(data, boardId, subId) {
+      return data.keys().hasAll(['subId', 'boardId', 'uid', 'endpoint', 'p256dh', 'auth', 'updatedAt'])
+        && data.keys().hasOnly(['subId', 'boardId', 'uid', 'endpoint', 'p256dh', 'auth', 'userAgent', 'updatedAt'])
+        && data.subId == subId
+        && isValidId(data.subId)
+        && data.boardId == boardId
+        && isValidId(data.boardId)
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.endpoint is string && data.endpoint.size() >= 20 && data.endpoint.size() <= 500 && data.endpoint.matches('^https://[^\\s]+$')
+        && data.p256dh is string && data.p256dh.size() >= 20 && data.p256dh.size() <= 200
+        && data.auth is string && data.auth.size() >= 10 && data.auth.size() <= 100
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 160))
+        && data.updatedAt == request.time;
     }
 
     // ---------------------------------------------------------
@@ -726,19 +744,19 @@ service cloud.firestore {
           && incoming().index == existing().index
           && incoming().updatedAt == request.time
           && (
-            // Action: Mark completed
+            // Action: Mark completed (with optional explicit completion timestamp or simple check)
             (incoming().completed == true
               && incoming().completedAt == request.time
               && incoming().completedByUid == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'completed', 'completedAt', 'completedAtMs', 'completedByUid', 'completedByName', 'updatedAt'
+                'completed', 'completedAt', 'completedAtMs', 'completedTimeRecorded', 'completedByUid', 'completedByName', 'updatedAt'
               ])) ||
             // Action: Uncheck back to incomplete
             (incoming().completed == false
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'completed', 'completedAt', 'completedAtMs', 'completedByUid', 'completedByName', 'updatedAt'
+                'completed', 'completedAt', 'completedAtMs', 'completedTimeRecorded', 'completedByUid', 'completedByName', 'updatedAt'
               ])) ||
-            // Action: Retroactively shift schedule when board or series start date changes
+            // Action: Reschedule occurrence (single, prospective series shift, or board/series shift)
             (incoming().completed == existing().completed
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'scheduledAtIso', 'scheduledMs', 'dayNumber', 'updatedAt'
@@ -940,6 +958,37 @@ service cloud.firestore {
           && isValidId(boardId)
           && isValidId(senderUid)
           && isBoardOwner(boardId);
+      }
+
+      // Device-scoped Web Push Subscriptions (owner sees all for counts; members only read/manage own device)
+      match /pushSubscriptions/{subId} {
+        allow get: if isSignedIn()
+          && isValidId(boardId)
+          && isValidId(subId)
+          && canAccessBoard(boardId)
+          && (isBoardOwner(boardId) || resource.data.uid == request.auth.uid);
+        allow list: if isSignedIn()
+          && isValidId(boardId)
+          && canAccessBoard(boardId)
+          && (isBoardOwner(boardId) || resource.data.uid == request.auth.uid);
+        allow create: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(subId)
+          && canAccessBoard(boardId)
+          && isValidPushSubscription(incoming(), boardId, subId);
+        allow update: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(subId)
+          && canAccessBoard(boardId)
+          && existing().uid == request.auth.uid
+          && isValidPushSubscription(incoming(), boardId, subId)
+          && incoming().subId == existing().subId
+          && incoming().boardId == existing().boardId
+          && incoming().uid == existing().uid;
+        allow delete: if isVerifiedUser()
+          && isValidId(boardId)
+          && isValidId(subId)
+          && (isBoardOwner(boardId) || existing().uid == request.auth.uid);
       }
 
       // Immutable Audit Logs

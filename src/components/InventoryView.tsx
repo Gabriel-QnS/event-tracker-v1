@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CloudUpload,
   Minus,
   Package,
   Pencil,
@@ -19,11 +20,12 @@ interface InventoryViewProps {
   items: InventoryItem[];
   imagesMap: Map<string, string>;
   busyIds: Set<string>;
+  pendingSyncIds?: Set<string>;
   seeding: boolean;
   onAdjustCounter: (
     item: InventoryItem,
     field: 'quantity' | 'totalNeeded' | 'used' | 'pending',
-    nextVal: number
+    delta: number
   ) => void;
   onNewItem: () => void;
   onEditItem: (item: InventoryItem) => void;
@@ -98,6 +100,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   items,
   imagesMap,
   busyIds,
+  pendingSyncIds,
   seeding,
   onAdjustCounter,
   onNewItem,
@@ -319,6 +322,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 const imgUrl = imagesMap.get(item.itemId) ?? null;
                 const low = isLowStock(item);
                 const busy = busyIds.has(item.itemId);
+                const isPendingSync = Boolean(pendingSyncIds?.has(item.itemId));
                 const metaParts = [item.category, item.unit].filter(Boolean);
                 const totalNeeded = item.totalNeeded ?? 0;
                 const used = item.used ?? 0;
@@ -384,6 +388,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         </p>
                       )}
 
+                      {isPendingSync && (
+                        <p className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400">
+                          <CloudUpload className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t.pwaPendingSyncBadge}</span>
+                        </p>
+                      )}
+
                       {/* Required Fields: TOTAL NECESARIO, EN INVENTARIO, USADOS, FALTANTE */}
                       <div className="mt-4 space-y-2">
                         <CounterRow
@@ -392,16 +403,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           busy={busy}
                           minusAria={`-${item.name} ${t.inventoryTotalNeededLabel}`}
                           plusAria={`+${item.name} ${t.inventoryTotalNeededLabel}`}
-                          onDecrement={() =>
-                            onAdjustCounter(item, 'totalNeeded', Math.max(0, totalNeeded - 1))
-                          }
-                          onIncrement={() =>
-                            onAdjustCounter(
-                              item,
-                              'totalNeeded',
-                              Math.min(SCHEMA_LIMITS.INVENTORY_QTY_MAX, totalNeeded + 1)
-                            )
-                          }
+                          onDecrement={() => onAdjustCounter(item, 'totalNeeded', -1)}
+                          onIncrement={() => onAdjustCounter(item, 'totalNeeded', 1)}
                         />
                         <CounterRow
                           label={t.inventoryInStockLabel}
@@ -410,16 +413,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           valueClass="text-blue-600 dark:text-blue-400"
                           minusAria={`-${item.name} ${t.inventoryInStockLabel}`}
                           plusAria={`+${item.name} ${t.inventoryInStockLabel}`}
-                          onDecrement={() =>
-                            onAdjustCounter(item, 'quantity', Math.max(0, item.quantity - 1))
-                          }
-                          onIncrement={() =>
-                            onAdjustCounter(
-                              item,
-                              'quantity',
-                              Math.min(SCHEMA_LIMITS.INVENTORY_QTY_MAX, item.quantity + 1)
-                            )
-                          }
+                          onDecrement={() => onAdjustCounter(item, 'quantity', -1)}
+                          onIncrement={() => onAdjustCounter(item, 'quantity', 1)}
                         />
                         <CounterRow
                           label={t.inventoryUsedLabel}
@@ -427,14 +422,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           busy={busy}
                           minusAria={`-${item.name} ${t.inventoryUsedLabel}`}
                           plusAria={`+${item.name} ${t.inventoryUsedLabel}`}
-                          onDecrement={() => onAdjustCounter(item, 'used', Math.max(0, used - 1))}
-                          onIncrement={() =>
-                            onAdjustCounter(
-                              item,
-                              'used',
-                              Math.min(SCHEMA_LIMITS.INVENTORY_QTY_MAX, used + 1)
-                            )
-                          }
+                          onDecrement={() => onAdjustCounter(item, 'used', -1)}
+                          onIncrement={() => onAdjustCounter(item, 'used', 1)}
                         />
 
                         {/* Auto-calculated FALTANTE */}

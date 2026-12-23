@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { Clock, Mail, Send, X } from 'lucide-react';
+import { Clock, Mail, Send, WifiOff, X } from 'lucide-react';
 import { db } from '../lib/firebase';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { usePreferences } from '../lib/preferences';
 import { saveOwnerMessage } from '../services/boardService';
 import { sendContactOwnerEmail } from '../services/emailService';
@@ -35,6 +36,7 @@ export const ContactOwnerModal: React.FC<ContactOwnerModalProps> = ({
   onNotify,
 }) => {
   const { t } = usePreferences();
+  const isOnline = useOnlineStatus();
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +91,10 @@ export const ContactOwnerModal: React.FC<ContactOwnerModalProps> = ({
 
     if (!cleanSubject || !cleanBody) {
       setError(t.contactOwnerErrRequired);
+      return;
+    }
+    if (!isOnline) {
+      setError(t.pwaOfflineEmailNotice);
       return;
     }
     if (isCoolingDown) {
@@ -183,6 +189,13 @@ export const ContactOwnerModal: React.FC<ContactOwnerModalProps> = ({
             {t.contactOwnerSubtitle}
           </p>
 
+          {!isOnline && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-3 text-amber-900 dark:text-amber-200">
+              <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />
+              <p className="text-xs">{t.pwaOfflineEmailNotice}</p>
+            </div>
+          )}
+
           {isCoolingDown && (
             <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-3 text-amber-900 dark:text-amber-200">
               <Clock className="mt-0.5 h-4 w-4 shrink-0" />
@@ -206,7 +219,7 @@ export const ContactOwnerModal: React.FC<ContactOwnerModalProps> = ({
               id="owner-msg-subject"
               type="text"
               maxLength={100}
-              disabled={isCoolingDown || sending}
+              disabled={!isOnline || isCoolingDown || sending}
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder={t.contactOwnerSubjectPlaceholder}
@@ -225,7 +238,7 @@ export const ContactOwnerModal: React.FC<ContactOwnerModalProps> = ({
               id="owner-msg-body"
               rows={4}
               maxLength={1000}
-              disabled={isCoolingDown || sending}
+              disabled={!isOnline || isCoolingDown || sending}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               placeholder={t.contactOwnerBodyPlaceholder}
@@ -253,7 +266,7 @@ export const ContactOwnerModal: React.FC<ContactOwnerModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isCoolingDown || sending}
+              disabled={!isOnline || isCoolingDown || sending}
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-4 py-2 text-sm font-medium text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 cursor-pointer"
             >
               <Send className="h-3.5 w-3.5" />

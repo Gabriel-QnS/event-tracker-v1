@@ -70,6 +70,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ logs }) => {
             <option value="occurrence_completed">{t.actionLabels.occurrence_completed}</option>
             <option value="occurrence_unchecked">{t.actionLabels.occurrence_unchecked}</option>
             <option value="occurrence_created">{t.actionLabels.occurrence_created}</option>
+            <option value="occurrence_rescheduled">{t.actionLabels.occurrence_rescheduled}</option>
             <option value="occurrence_deleted">{t.actionLabels.occurrence_deleted}</option>
             <option value="series_created">{t.actionLabels.series_created}</option>
             <option value="series_renamed">{t.actionLabels.series_renamed}</option>

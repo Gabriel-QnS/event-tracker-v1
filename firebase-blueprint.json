@@ -406,6 +406,10 @@
         "completedAtMs": {
           "type": "integer"
         },
+        "completedTimeRecorded": {
+          "type": "boolean",
+          "description": "True when a specific completion time was recorded; false when marked simply completed without showing a time."
+        },
         "completedByUid": {
           "type": "string",
           "maxLength": 128
@@ -462,6 +466,7 @@
             "occurrence_completed",
             "occurrence_unchecked",
             "occurrence_created",
+            "occurrence_rescheduled",
             "occurrence_deleted",
             "member_authorized",
             "member_revoked",
@@ -925,6 +930,56 @@
         "createdAtMs",
         "createdAt"
       ]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Device-scoped Web Push subscription belonging to an authorized user on a board.",
+      "type": "object",
+      "properties": {
+        "subId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 500,
+          "pattern": "^https://[^\\s]+$"
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 200
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 100
+        },
+        "userAgent": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["subId", "boardId", "uid", "endpoint", "p256dh", "auth", "updatedAt"]
     }
   },
   "firestore": {
@@ -991,6 +1046,10 @@
     "/boards/{boardId}/seriesComments/{commentId}": {
       "schema": { "$ref": "#/entities/SeriesComment" },
       "description": "Threaded collaborative comments belonging to repeatable event series on a board."
+    },
+    "/boards/{boardId}/pushSubscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Device-level Web Push notification subscriptions scoped to each user on a board."
     },
     "/boards/{boardId}/logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

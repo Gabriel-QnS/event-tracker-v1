@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   query,
   serverTimestamp,
   setDoc,
@@ -601,13 +602,18 @@ export async function removeGlobalAuthorizedEmail(
 
 /**
  * Toggle a single occurrence checkbox and write an atomic immutable audit log entry.
+ * Supports either simple completion (without displaying a specific time) or custom recorded completion time.
  */
 export async function toggleOccurrenceCompletion(
   user: User,
   boardId: string,
   occurrence: Occurrence,
   seriesName: string,
-  nextCompleted: boolean
+  nextCompleted: boolean,
+  options?: {
+    completedAtMs?: number;
+    completedTimeRecorded?: boolean;
+  }
 ): Promise<void> {
   const path = `boards/${boardId}/occurrences/${occurrence.occurrenceId}`;
   const occRef = doc(db, 'boards', boardId, 'occurrences', occurrence.occurrenceId);
@@ -615,21 +621,34 @@ export async function toggleOccurrenceCompletion(
   const ops: Array<(batch: WriteBatch) => void> = [];
 
   if (nextCompleted) {
+    const safeCompletedMs = Math.max(
+      1,
+      Math.round(
+        typeof options?.completedAtMs === 'number' && Number.isFinite(options.completedAtMs)
+          ? options.completedAtMs
+          : Date.now()
+      )
+    );
+    const recordedTime = options?.completedTimeRecorded !== false;
     ops.push((batch) =>
       batch.update(occRef, {
         completed: true,
         completedAt: serverTimestamp(),
-        completedAtMs: Date.now(),
+        completedAtMs: safeCompletedMs,
+        completedTimeRecorded: recordedTime,
         completedByUid: user.uid,
         completedByName: cleanDisplayName(user),
         updatedAt: serverTimestamp(),
       })
     );
+    const doneSummary = recordedTime
+      ? `Marked "${seriesName}" (${timeLabel}) as done at ${formatDateTimeCompact(safeCompletedMs)}.`
+      : `Marked "${seriesName}" (${timeLabel}) as completed.`;
     ops.push(
       makeLogOp(
         boardId,
         'occurrence_completed',
-        `Marked "${seriesName}" (${timeLabel}) as done.`,
+        doneSummary,
         user,
         { seriesId: occurrence.seriesId, occurrenceId: occurrence.occurrenceId }
       )
@@ -640,6 +659,7 @@ export async function toggleOccurrenceCompletion(
         completed: false,
         completedAt: deleteField(),
         completedAtMs: deleteField(),
+        completedTimeRecorded: deleteField(),
         completedByUid: deleteField(),
         completedByName: deleteField(),
         updatedAt: serverTimestamp(),
@@ -660,6 +680,144 @@ export async function toggleOccurrenceCompletion(
     await commitBatches(ops);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Update only the recorded completion time / simple-vs-timed flag on an already-completed occurrence.
+ */
+export async function updateOccurrenceCompletionMeta(
+  user: User,
+  boardId: string,
+  occurrence: Occurrence,
+  seriesName: string,
+  completedTimeRecorded: boolean,
+  completedAtMs?: number
+): Promise<void> {
+  const path = `boards/${boardId}/occurrences/${occurrence.occurrenceId}`;
+  const occRef = doc(db, 'boards', boardId, 'occurrences', occurrence.occurrenceId);
+  const safeCompletedMs = Math.max(
+    1,
+    Math.round(
+      typeof completedAtMs === 'number' && Number.isFinite(completedAtMs)
+        ? completedAtMs
+        : occurrence.completedAtMs ?? Date.now()
+    )
+  );
+  const timeLabel = formatDateTimeCompact(occurrence.scheduledMs);
+  const summary = completedTimeRecorded
+    ? `Updated completion time for "${seriesName}" (${timeLabel}) to ${formatDateTimeCompact(safeCompletedMs)}.`
+    : `Set "${seriesName}" (${timeLabel}) as completed without a specific time.`;
+
+  const ops: Array<(batch: WriteBatch) => void> = [
+    (batch) =>
+      batch.update(occRef, {
+        completed: true,
+        completedAt: serverTimestamp(),
+        completedAtMs: safeCompletedMs,
+        completedTimeRecorded,
+        completedByUid: user.uid,
+        completedByName: cleanDisplayName(user),
+        updatedAt: serverTimestamp(),
+      }),
+    makeLogOp(boardId, 'occurrence_completed', summary, user, {
+      seriesId: occurrence.seriesId,
+      occurrenceId: occurrence.occurrenceId,
+    }),
+  ];
+
+  try {
+    await commitBatches(ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Reschedule a single occurrence or prospectively shift it together with all subsequent
+ * uncompleted occurrences in the same series by the exact same time offset.
+ */
+export async function rescheduleOccurrence(
+  user: User,
+  board: Board,
+  occurrence: Occurrence,
+  seriesName: string,
+  newDateTimeInput: string,
+  scope: 'single' | 'future',
+  allOccurrences: Occurrence[]
+): Promise<{ updatedCount: number; deltaMs: number }> {
+  const cleanIso = normalizeDateTimeIso(newDateTimeInput);
+  if (!SCHEMA_LIMITS.ISO_DATETIME_PATTERN.test(cleanIso)) {
+    throw new Error('Invalid date/time format.');
+  }
+  const newDate = parseLocalDateTime(cleanIso);
+  const newScheduledMs = Math.max(1, Math.round(newDate.getTime()));
+  const deltaMs = newScheduledMs - occurrence.scheduledMs;
+  const boardStartMs = parseLocalDateTime(board.startDateIso).getTime();
+
+  const targets: Occurrence[] = [occurrence];
+  if (scope === 'future') {
+    const sameSeriesSorted = allOccurrences
+      .filter((o) => o.seriesId === occurrence.seriesId)
+      .slice()
+      .sort((a, b) => (a.scheduledMs !== b.scheduledMs ? a.scheduledMs - b.scheduledMs : a.index - b.index));
+    const startIdx = sameSeriesSorted.findIndex((o) => o.occurrenceId === occurrence.occurrenceId);
+    if (startIdx >= 0) {
+      for (let i = startIdx + 1; i < sameSeriesSorted.length; i++) {
+        const candidate = sameSeriesSorted[i];
+        if (!candidate.completed) {
+          targets.push(candidate);
+        }
+      }
+    }
+  }
+
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  for (const target of targets) {
+    const targetMs =
+      target.occurrenceId === occurrence.occurrenceId
+        ? newScheduledMs
+        : Math.max(1, Math.round(target.scheduledMs + deltaMs));
+    const targetIso =
+      target.occurrenceId === occurrence.occurrenceId
+        ? cleanIso
+        : toLocalDateTimeIso(new Date(targetMs));
+    const dayOffset = Math.floor((targetMs - boardStartMs) / MS_PER_DAY);
+    const dayNumber = clampInt(dayOffset + 1, 1, SCHEMA_LIMITS.DURATION_MAX);
+    const occRef = doc(db, 'boards', board.boardId, 'occurrences', target.occurrenceId);
+    ops.push((batch) =>
+      batch.update(occRef, {
+        scheduledAtIso: targetIso,
+        scheduledMs: targetMs,
+        dayNumber,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+
+  const oldLabel = formatDateTimeCompact(occurrence.scheduledMs);
+  const newLabel = formatDateTimeCompact(newScheduledMs);
+  const summary =
+    scope === 'future' && targets.length > 1
+      ? `Rescheduled "${seriesName}" from ${oldLabel} to ${newLabel} and shifted ${targets.length - 1} future events.`
+      : `Rescheduled "${seriesName}" from ${oldLabel} to ${newLabel}.`;
+
+  ops.push(
+    makeLogOp(board.boardId, 'occurrence_rescheduled', summary, user, {
+      seriesId: occurrence.seriesId,
+      occurrenceId: occurrence.occurrenceId,
+    })
+  );
+
+  try {
+    await commitBatches(ops);
+    return { updatedCount: targets.length, deltaMs };
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `boards/${board.boardId}/occurrences/${occurrence.occurrenceId}`
+    );
   }
 }
 
@@ -915,7 +1073,7 @@ export async function updateEventSeries(
               : user.uid;
           const safeCompletedMs = Math.max(
             1,
-            Math.round(occ.completedAt?.toMillis?.() ?? occ.completedAtMs ?? Date.now())
+            Math.round(occ.completedAtMs ?? occ.completedAt?.toMillis?.() ?? Date.now())
           );
           const safeCompletedByName =
             clampString(occ.completedByName || actorFallbackName, SCHEMA_LIMITS.DISPLAY_NAME_MAX) ||
@@ -1471,23 +1629,28 @@ export async function updateInventoryItem(
 }
 
 /**
- * Fast targeted counter update for quantity or pending (+/- buttons) without touching image blobs.
+ * Fast atomic counter adjustment for quantity/totalNeeded/used/pending (+/- buttons).
+ * Uses Firestore increment() so concurrent offline edits merge instead of overwriting.
  */
 export async function adjustInventoryCounter(
   user: User,
   boardId: string,
   item: InventoryItem,
   field: 'quantity' | 'totalNeeded' | 'used' | 'pending',
-  nextValue: number
+  delta: number
 ): Promise<void> {
-  const safeVal = clampInt(nextValue, 0, SCHEMA_LIMITS.INVENTORY_QTY_MAX);
-  if (safeVal === (item[field] ?? 0)) return;
+  const safeDelta = Math.round(delta);
+  if (!Number.isFinite(safeDelta) || safeDelta === 0) return;
+  const currentVal = Number(item[field] ?? 0) || 0;
+  const projected = currentVal + safeDelta;
+  if (projected < 0 || projected > SCHEMA_LIMITS.INVENTORY_QTY_MAX) return;
   const actorName = cleanDisplayName(user);
   const path = `boards/${boardId}/inventory/${item.itemId}`;
+  const sign = safeDelta > 0 ? `+${safeDelta}` : String(safeDelta);
   const ops: Array<(batch: WriteBatch) => void> = [
     (batch) =>
       batch.update(doc(db, path), {
-        [field]: safeVal,
+        [field]: increment(safeDelta),
         updatedByUid: user.uid,
         updatedByName: actorName,
         updatedAt: serverTimestamp(),
@@ -1495,7 +1658,7 @@ export async function adjustInventoryCounter(
     makeLogOp(
       boardId,
       'inventory_updated',
-      `Set "${item.name}" ${field} to ${safeVal}.`,
+      `Adjusted "${item.name}" ${field} by ${sign}.`,
       user
     ),
   ];
@@ -1896,3 +2059,47 @@ export async function deleteSeriesComment(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function savePushSubscription(
+  user: User,
+  boardId: string,
+  input: {
+    subId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent?: string;
+  }
+): Promise<void> {
+  const path = `boards/${boardId}/pushSubscriptions/${input.subId}`;
+  const payload: Record<string, unknown> = {
+    subId: input.subId,
+    boardId,
+    uid: user.uid,
+    endpoint: input.endpoint,
+    p256dh: input.p256dh,
+    auth: input.auth,
+    updatedAt: serverTimestamp(),
+  };
+  if (input.userAgent && input.userAgent.trim()) {
+    payload.userAgent = input.userAgent.trim().slice(0, 160);
+  }
+  try {
+    await setDoc(doc(db, path), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePushSubscription(
+  boardId: string,
+  subId: string
+): Promise<void> {
+  const path = `boards/${boardId}/pushSubscriptions/${subId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

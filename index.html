@@ -15,14 +15,25 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#020617" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="CadenceGrid" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
     <script>
       (function () {
         try {
           var t = localStorage.getItem('cadencegrid_theme');
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
           if (t === 'light') {
             document.documentElement.classList.remove('dark');
+            if (themeMeta) themeMeta.setAttribute('content', '#f8fafc');
           } else {
             document.documentElement.classList.add('dark');
+            if (themeMeta) themeMeta.setAttribute('content', '#020617');
           }
           var l = localStorage.getItem('cadencegrid_lang');
           if (l === 'en') {

@@ -3,10 +3,12 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 export type Language = 'es' | 'en';
 export type Theme = 'dark' | 'light';
 export type TimeFormat = '12h' | '24h';
+export type CompletionMode = 'timed' | 'simple';
 
 const STORAGE_LANG_KEY = 'cadencegrid_lang';
 const STORAGE_THEME_KEY = 'cadencegrid_theme';
 const STORAGE_TIME_FORMAT_KEY = 'cadencegrid_time_format';
+const STORAGE_COMPLETION_MODE_KEY = 'cadencegrid_completion_mode';
 
 export const TRANSLATIONS = {
   es: {
@@ -303,6 +305,7 @@ export const TRANSLATIONS = {
       occurrence_completed: 'Completado',
       occurrence_unchecked: 'Reabierto',
       occurrence_created: 'Evento agregado',
+      occurrence_rescheduled: 'Horario ajustado',
       occurrence_deleted: 'Evento eliminado',
       member_authorized: 'Acceso autorizado',
       member_revoked: 'Acceso revocado',
@@ -539,6 +542,82 @@ export const TRANSLATIONS = {
     errorBoundaryTitle: 'Ocurrió un error',
     errorBoundaryFallback: 'Un error inesperado interrumpió la vista de tu horario.',
     reloadApp: 'Recargar aplicación',
+    pwaInstallBtn: 'Instalar app',
+    pwaInstallShort: 'Instalar',
+    pwaInstallIosBtn: 'Instalar en iOS',
+    pwaIosGuideTitle: 'Instalar en iPhone / iPad',
+    pwaIosStep1: 'Toca el botón Compartir en la barra de Safari.',
+    pwaIosStep2: 'Desplázate y elige "Agregar a pantalla de inicio".',
+    pwaIosStep3: 'Confirma tocando "Agregar".',
+    pwaOfflineBanner: 'Sin conexión — mostrando datos guardados y cambios en cola.',
+    pwaOfflineQueued: (n: number) =>
+      `Sin conexión — ${n} ${n === 1 ? 'cambio pendiente' : 'cambios pendientes'} de sincronizar.`,
+    pwaSyncingChanges: (n: number) =>
+      `Sincronizando ${n} ${n === 1 ? 'cambio' : 'cambios'}...`,
+    pwaPendingSyncShort: 'Pendiente',
+    pwaPendingSyncBadge: 'Pendiente de sincronizar',
+    pwaOfflineEmailNotice:
+      'Necesitas conexión a internet para enviar correos. Vuelve a intentarlo cuando recuperes señal.',
+    pushDeviceTitle: 'Notificaciones Push (PWA)',
+    pushDeviceDescOn: 'Este dispositivo recibirá avisos nativos incluso con la app cerrada.',
+    pushDeviceDescOff: 'Actívalas en este navegador o app instalada para recibir alertas al instante.',
+    pushDeviceUnsupported: 'Este navegador no soporta notificaciones Web Push.',
+    pushServerUnconfigured:
+      'Configura VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY en el servidor para activar el envío Web Push.',
+    pushEnableBtn: 'Activar push',
+    pushDisableBtn: 'Desactivar',
+    pushTestBtn: 'Probar aviso',
+    pushEnabledToast: 'Notificaciones Push activadas en este dispositivo.',
+    pushDisabledToast: 'Notificaciones Push desactivadas en este dispositivo.',
+    pushTestSentToast: (n: number) =>
+      n > 0
+        ? `Aviso push enviado a ${n} ${n === 1 ? 'dispositivo' : 'dispositivos'}.`
+        : 'No hay dispositivos suscritos para recibir el aviso.',
+    pushErrorToast: 'No se pudo actualizar la suscripción Push.',
+    pushOfflineNotice: 'Necesitas conexión para activar o probar notificaciones Push.',
+
+    // Completion Mode Toggle & Individual Occurrence Rescheduling
+    completionModeAria: 'Modo al marcar eventos completados',
+    completionModeSimple: 'Solo completado',
+    completionModeSimpleShort: 'Completado',
+    completionModeTimed: 'Con hora',
+    completionModeSimpleTitle: 'Marcar solo como completado (1 toque, sin registrar hora)',
+    completionModeTimedTitle: 'Pedir la hora exacta en que se realizó el evento al marcarlo',
+    completedSimpleLabel: 'Completado',
+    editOccurrenceAria: (name: string) => `Cambiar horario de ${name}`,
+    editOccurrenceTitle: 'Ajustar horario del evento',
+    editOccurrenceCurrentLabel: 'Horario actual',
+    editOccurrenceNewTimeLabel: 'Nueva fecha y hora',
+    editOccurrenceShiftBadge: (diff: string) => `Diferencia: ${diff}`,
+    editOccurrenceMovesToDay: (day: number) => `Pasa al Día ${day}`,
+    editOccurrenceQuickShiftLabel: 'Ajuste rápido',
+    editOccurrenceScopeLabel: '¿Qué eventos quieres actualizar?',
+    editOccurrenceScopeSingleTitle: 'Solo este evento',
+    editOccurrenceScopeSingleDesc: 'Cambia únicamente la hora de esta tarjeta; el resto de la serie permanece igual.',
+    editOccurrenceScopeFutureTitle: 'Este y todos los futuros',
+    editOccurrenceScopeFutureDesc: (count: number, name: string) =>
+      count > 0
+        ? `Ajusta prospectivamente este evento y los ${count} ${count === 1 ? 'evento futuro pendiente' : 'eventos futuros pendientes'} de "${name}" con la misma diferencia.`
+        : `No hay otros eventos futuros pendientes en "${name}"; solo se actualizará este evento.`,
+    editOccurrenceNextPreview: (time: string) => `Siguiente evento pasaría a: ${time}`,
+    editOccurrenceSaveBtn: 'Guardar horario',
+    editOccurrenceCompletionSection: 'Registro de cumplimiento',
+    editOccurrenceCompletionTimedOpt: 'Mostrar hora de realización',
+    editOccurrenceCompletionSimpleOpt: 'Solo completado (sin hora)',
+    editOccurrenceCompletedAtLabel: 'Hora en que se hizo',
+    occurrenceRescheduledSingleToast: (name: string, time: string) =>
+      `Horario de "${name}" cambiado a ${time}.`,
+    occurrenceRescheduledFutureToast: (name: string, count: number) =>
+      `Se ajustó "${name}" y ${count} ${count === 1 ? 'evento futuro' : 'eventos futuros'} prospectivamente.`,
+    occurrenceCompletionUpdatedToast: (name: string) =>
+      `Registro de cumplimiento actualizado para "${name}".`,
+    completeModalTitle: 'Marcar evento realizado',
+    completeModalScheduledLabel: 'Programado',
+    completeModalWhenLabel: '¿A qué hora se hizo?',
+    completeModalNowBtn: 'Ahora',
+    completeModalScheduledBtn: 'Hora programada',
+    completeModalConfirmTimedBtn: 'Marcar con hora',
+    completeModalConfirmSimpleBtn: 'Solo marcar completado',
   },
   en: {
     // Common
@@ -834,6 +913,7 @@ export const TRANSLATIONS = {
       occurrence_completed: 'Completed',
       occurrence_unchecked: 'Reopened',
       occurrence_created: 'Event added',
+      occurrence_rescheduled: 'Schedule adjusted',
       occurrence_deleted: 'Event deleted',
       member_authorized: 'Access authorized',
       member_revoked: 'Access revoked',
@@ -1070,6 +1150,82 @@ export const TRANSLATIONS = {
     errorBoundaryTitle: 'Something went wrong',
     errorBoundaryFallback: 'An unexpected error interrupted your schedule view.',
     reloadApp: 'Reload App',
+    pwaInstallBtn: 'Install app',
+    pwaInstallShort: 'Install',
+    pwaInstallIosBtn: 'Install on iOS',
+    pwaIosGuideTitle: 'Install on iPhone / iPad',
+    pwaIosStep1: 'Tap the Share button in the Safari toolbar.',
+    pwaIosStep2: 'Scroll down and choose "Add to Home Screen".',
+    pwaIosStep3: 'Confirm by tapping "Add".',
+    pwaOfflineBanner: 'Offline — showing cached data and queuing changes.',
+    pwaOfflineQueued: (n: number) =>
+      `Offline — ${n} ${n === 1 ? 'change' : 'changes'} queued to sync.`,
+    pwaSyncingChanges: (n: number) =>
+      `Syncing ${n} ${n === 1 ? 'change' : 'changes'}...`,
+    pwaPendingSyncShort: 'Pending',
+    pwaPendingSyncBadge: 'Pending sync',
+    pwaOfflineEmailNotice:
+      'An internet connection is required to send emails. Try again when back online.',
+    pushDeviceTitle: 'Push Notifications (PWA)',
+    pushDeviceDescOn: 'This device will receive native alerts even when the app is closed.',
+    pushDeviceDescOff: 'Enable on this browser or installed app to receive instant alerts.',
+    pushDeviceUnsupported: 'This browser does not support Web Push notifications.',
+    pushServerUnconfigured:
+      'Configure VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY on the server to enable Web Push delivery.',
+    pushEnableBtn: 'Enable push',
+    pushDisableBtn: 'Disable',
+    pushTestBtn: 'Test push',
+    pushEnabledToast: 'Push notifications enabled on this device.',
+    pushDisabledToast: 'Push notifications disabled on this device.',
+    pushTestSentToast: (n: number) =>
+      n > 0
+        ? `Push notification sent to ${n} ${n === 1 ? 'device' : 'devices'}.`
+        : 'No subscribed devices found for this board.',
+    pushErrorToast: 'Could not update Push subscription.',
+    pushOfflineNotice: 'An internet connection is required to enable or test Push notifications.',
+
+    // Completion Mode Toggle & Individual Occurrence Rescheduling
+    completionModeAria: 'Event completion logging mode',
+    completionModeSimple: 'Done only',
+    completionModeSimpleShort: 'Done only',
+    completionModeTimed: 'Log time',
+    completionModeSimpleTitle: 'Mark simply as completed (1 tap, no completion time shown)',
+    completionModeTimedTitle: 'Prompt for the exact time the event was completed',
+    completedSimpleLabel: 'Completed',
+    editOccurrenceAria: (name: string) => `Change schedule for ${name}`,
+    editOccurrenceTitle: 'Adjust Event Time',
+    editOccurrenceCurrentLabel: 'Current time',
+    editOccurrenceNewTimeLabel: 'New date & time',
+    editOccurrenceShiftBadge: (diff: string) => `Shift: ${diff}`,
+    editOccurrenceMovesToDay: (day: number) => `Moves to Day ${day}`,
+    editOccurrenceQuickShiftLabel: 'Quick shift',
+    editOccurrenceScopeLabel: 'Which events should be updated?',
+    editOccurrenceScopeSingleTitle: 'Only this event',
+    editOccurrenceScopeSingleDesc: 'Updates only this card; all other occurrences stay untouched.',
+    editOccurrenceScopeFutureTitle: 'This and all future events',
+    editOccurrenceScopeFutureDesc: (count: number, name: string) =>
+      count > 0
+        ? `Prospectively shifts this event and ${count} upcoming ${count === 1 ? 'occurrence' : 'occurrences'} in "${name}" by the same offset.`
+        : `No other upcoming occurrences remain in "${name}"; only this event will be updated.`,
+    editOccurrenceNextPreview: (time: string) => `Next occurrence moves to: ${time}`,
+    editOccurrenceSaveBtn: 'Save Schedule',
+    editOccurrenceCompletionSection: 'Completion record',
+    editOccurrenceCompletionTimedOpt: 'Record exact completion time',
+    editOccurrenceCompletionSimpleOpt: 'Mark simply completed (no time)',
+    editOccurrenceCompletedAtLabel: 'Completed at',
+    occurrenceRescheduledSingleToast: (name: string, time: string) =>
+      `Rescheduled "${name}" to ${time}.`,
+    occurrenceRescheduledFutureToast: (name: string, count: number) =>
+      `Rescheduled "${name}" and shifted ${count} future ${count === 1 ? 'event' : 'events'}.`,
+    occurrenceCompletionUpdatedToast: (name: string) =>
+      `Updated completion record for "${name}".`,
+    completeModalTitle: 'Log Event Completion',
+    completeModalScheduledLabel: 'Scheduled',
+    completeModalWhenLabel: 'What time was it done?',
+    completeModalNowBtn: 'Now',
+    completeModalScheduledBtn: 'Scheduled time',
+    completeModalConfirmTimedBtn: 'Mark with time',
+    completeModalConfirmSimpleBtn: 'Mark done only',
   },
 } as const;
 
@@ -1087,6 +1243,9 @@ interface PreferencesContextValue {
   hour12: boolean;
   setTimeFormat: (format: TimeFormat) => void;
   toggleTimeFormat: () => void;
+  completionMode: CompletionMode;
+  setCompletionMode: (mode: CompletionMode) => void;
+  toggleCompletionMode: () => void;
   t: TranslationDict;
 }
 
@@ -1123,6 +1282,16 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return '12h';
   });
 
+  const [completionMode, setCompletionModeState] = useState<CompletionMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_COMPLETION_MODE_KEY);
+      if (saved === 'timed' || saved === 'simple') return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'timed';
+  });
+
   useEffect(() => {
     document.documentElement.lang = lang;
     try {
@@ -1134,10 +1303,13 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   useEffect(() => {
     const root = document.documentElement;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (theme === 'dark') {
       root.classList.add('dark');
+      themeMeta?.setAttribute('content', '#020617');
     } else {
       root.classList.remove('dark');
+      themeMeta?.setAttribute('content', '#f8fafc');
     }
     try {
       localStorage.setItem(STORAGE_THEME_KEY, theme);
@@ -1154,6 +1326,14 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, [timeFormat]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_COMPLETION_MODE_KEY, completionMode);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [completionMode]);
+
   const setLang = useCallback((next: Language) => setLangState(next), []);
   const toggleLang = useCallback(() => setLangState((prev) => (prev === 'es' ? 'en' : 'es')), []);
   const setTheme = useCallback((next: Theme) => setThemeState(next), []);
@@ -1161,6 +1341,11 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setTimeFormat = useCallback((next: TimeFormat) => setTimeFormatState(next), []);
   const toggleTimeFormat = useCallback(
     () => setTimeFormatState((prev) => (prev === '12h' ? '24h' : '12h')),
+    []
+  );
+  const setCompletionMode = useCallback((next: CompletionMode) => setCompletionModeState(next), []);
+  const toggleCompletionMode = useCallback(
+    () => setCompletionModeState((prev) => (prev === 'timed' ? 'simple' : 'timed')),
     []
   );
 
@@ -1177,9 +1362,25 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
       hour12: timeFormat === '12h',
       setTimeFormat,
       toggleTimeFormat,
+      completionMode,
+      setCompletionMode,
+      toggleCompletionMode,
       t: TRANSLATIONS[lang],
     }),
-    [lang, setLang, toggleLang, theme, setTheme, toggleTheme, timeFormat, setTimeFormat, toggleTimeFormat]
+    [
+      lang,
+      setLang,
+      toggleLang,
+      theme,
+      setTheme,
+      toggleTheme,
+      timeFormat,
+      setTimeFormat,
+      toggleTimeFormat,
+      completionMode,
+      setCompletionMode,
+      toggleCompletionMode,
+    ]
   );
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;

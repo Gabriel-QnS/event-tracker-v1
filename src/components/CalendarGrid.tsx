@@ -4,6 +4,8 @@ import {
   Bell,
   CalendarPlus,
   Check,
+  Clock,
+  CloudUpload,
   MessageSquare,
   Pencil,
   Plus,
@@ -18,7 +20,12 @@ import type {
   Occurrence,
   SeriesComment,
 } from '../types/tracker';
-import { buildDayBuckets, formatDateTimeCompact, formatTimeShort } from '../utils/schedule';
+import {
+  buildDayBuckets,
+  formatDateTimeCompact,
+  formatTimeShort,
+  getEffectiveCompletedMs,
+} from '../utils/schedule';
 import { usePreferences } from '../lib/preferences';
 
 interface CalendarGridProps {
@@ -28,6 +35,7 @@ interface CalendarGridProps {
   seriesComments: SeriesComment[];
   completedArchive: CompletedArchiveItem[];
   togglingIds: Set<string>;
+  pendingSyncIds?: Set<string>;
   onToggleOccurrence: (occ: Occurrence, nextCompleted: boolean) => void;
   onEditSeries: (series: EventSeries) => void;
   onDeleteSeries: (series: EventSeries) => void;
@@ -35,6 +43,7 @@ interface CalendarGridProps {
   onExportSeriesIcs: (seriesId?: string) => void;
   onNewSeries: () => void;
   onAddOccurrence: (dayNumber: number, dateKey: string) => void;
+  onEditOccurrence: (occ: Occurrence) => void;
   onDeleteOccurrence: (occ: Occurrence) => void;
   onRemoveArchiveItem: (archiveId: string) => void;
   onClearArchive: () => void;
@@ -49,6 +58,7 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
   seriesComments,
   completedArchive,
   togglingIds,
+  pendingSyncIds,
   onToggleOccurrence,
   onEditSeries,
   onDeleteSeries,
@@ -56,6 +66,7 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
   onExportSeriesIcs,
   onNewSeries,
   onAddOccurrence,
+  onEditOccurrence,
   onDeleteOccurrence,
   onRemoveArchiveItem,
   onClearArchive,
@@ -412,16 +423,19 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                       const series = seriesMap.get(occ.seriesId);
                       if (!series) return null;
                       const isBusy = togglingIds.has(occ.occurrenceId);
+                      const isPendingSync = Boolean(pendingSyncIds?.has(occ.occurrenceId));
                       const isNextDue = occ.occurrenceId === nextDueId;
                       const isOverdue = !occ.completed && occ.scheduledMs < nowMs - 3_600_000;
                       const timeText = formatTimeShort(occ.scheduledMs, locale, hour12);
-                      const doneTimeText = occ.completed
-                        ? formatTimeShort(
-                            occ.completedAt?.toMillis?.() ?? occ.completedAtMs ?? occ.scheduledMs,
-                            locale,
-                            hour12
-                          )
-                        : '';
+                      const hasRecordedDoneTime = occ.completedTimeRecorded !== false;
+                      const doneTimeText =
+                        occ.completed && hasRecordedDoneTime
+                          ? formatTimeShort(
+                              getEffectiveCompletedMs(occ) ?? occ.scheduledMs,
+                              locale,
+                              hour12
+                            )
+                          : '';
 
                       return (
                         <div
@@ -480,7 +494,9 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                                 </span>
                                 {occ.completed ? (
                                   <span className="text-emerald-700 dark:text-emerald-400 font-medium truncate">
-                                    {t.doneLabel} · {doneTimeText}
+                                    {hasRecordedDoneTime
+                                      ? `${t.doneLabel} · ${doneTimeText}`
+                                      : t.completedSimpleLabel}
                                   </span>
                                 ) : isNextDue ? (
                                   <span className="text-blue-700 dark:text-blue-400 font-medium">
@@ -495,6 +511,15 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                                     {t.dueLabel}
                                   </span>
                                 )}
+                                {isPendingSync && (
+                                  <span
+                                    title={t.pwaPendingSyncBadge}
+                                    className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-medium"
+                                  >
+                                    <CloudUpload className="h-3 w-3 shrink-0" />
+                                    {t.pwaPendingSyncShort}
+                                  </span>
+                                )}
                               </div>
 
                               {occ.completed && occ.completedByName && (
@@ -505,16 +530,28 @@ export const CalendarGrid: React.FC<CalendarGridProps> = ({
                             </div>
                           </button>
 
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => onDeleteOccurrence(occ)}
-                            title={t.deleteOccurrenceAria(series.name)}
-                            aria-label={t.deleteOccurrenceAria(series.name)}
-                            className="no-print mt-1.5 mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 dark:text-slate-600 opacity-70 transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
+                          <div className="no-print flex shrink-0 flex-col items-center gap-0.5 pt-1 pr-1">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => onEditOccurrence(occ)}
+                              title={t.editOccurrenceAria(series.name)}
+                              aria-label={t.editOccurrenceAria(series.name)}
+                              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 dark:text-slate-500 opacity-80 transition-colors hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 sm:opacity-40 sm:group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                            >
+                              <Clock className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => onDeleteOccurrence(occ)}
+                              title={t.deleteOccurrenceAria(series.name)}
+                              aria-label={t.deleteOccurrenceAria(series.name)}
+                              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-300 dark:text-slate-600 opacity-70 transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
                       );
                     })

@@ -72,6 +72,7 @@ export type AuditAction =
   | 'occurrence_completed'
   | 'occurrence_unchecked'
   | 'occurrence_created'
+  | 'occurrence_rescheduled'
   | 'occurrence_deleted'
   | 'member_authorized'
   | 'member_revoked'
@@ -179,6 +180,7 @@ export interface Occurrence {
   completed: boolean;
   completedAt?: Timestamp | null;
   completedAtMs?: number;
+  completedTimeRecorded?: boolean;
   completedByUid?: string;
   completedByName?: string;
   updatedAt?: Timestamp | null;
@@ -342,3 +344,15 @@ export interface OwnerMessage {
   sentAtMs: number;
   sentAt?: Timestamp | null;
 }
+
+export interface PushSubscriptionRecord {
+  subId: string;
+  boardId: string;
+  uid: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent?: string;
+  updatedAt?: Timestamp | null;
+}
+

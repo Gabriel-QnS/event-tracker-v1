@@ -15,9 +15,11 @@ import {
   Upload,
   UserCheck,
   UserMinus,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   DEFAULT_EMAIL_LEAD_MINUTES,
   SCHEMA_LIMITS,
@@ -34,11 +36,13 @@ import {
 import {
   approveAccessRequest,
   authorizeEmailOnBoard,
+  deletePushSubscription,
   denyAccessRequest,
   isValidEmailAddress,
   markEmailReminderSent,
   normalizeEmail,
   revokeEmailOnBoard,
+  savePushSubscription,
   setEmailSubscription,
   updateBoardEmailLeadMinutes,
 } from '../services/boardService';
@@ -47,6 +51,15 @@ import {
   resubscribeOnServer,
   sendNextEventReminderEmail,
 } from '../services/emailService';
+import {
+  buildPushSubId,
+  fetchPushStatus,
+  getExistingBrowserPushSubscription,
+  isWebPushSupported,
+  sendNextEventPush,
+  subscribeBrowserPush,
+  unsubscribeBrowserPush,
+} from '../services/pushService';
 import {
   BOARD_BANNER_OPTIONS,
   BOARD_PROFILE_OPTIONS,
@@ -101,6 +114,7 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
   onNotify,
 }) => {
   const { lang, locale, hour12, t } = usePreferences();
+  const isOnline = useOnlineStatus();
   const profileInputRef = useRef<HTMLInputElement>(null);
   const bannerInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<ModalTab>('general');
@@ -131,6 +145,13 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
   const [customLeadMinutes, setCustomLeadMinutes] = useState<number>(DEFAULT_EMAIL_LEAD_MINUTES);
   const [leadError, setLeadError] = useState<string | null>(null);
   const [leadBusy, setLeadBusy] = useState(false);
+
+  // Native Web Push (PWA) state
+  const [pushConfigured, setPushConfigured] = useState<boolean | null>(null);
+  const [pushPublicKey, setPushPublicKey] = useState<string | null>(null);
+  const [pushActiveSubId, setPushActiveSubId] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const pushSupported = isWebPushSupported();
 
   const LEAD_PRESETS = [0, 15, 30, 60, 120, 360, 720, 1440, 2880] as const;
 
@@ -186,10 +207,38 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
       .catch(() => {
         if (active) setSmtpConfigured(false);
       });
+    fetchPushStatus(user)
+      .then((res) => {
+        if (active) {
+          setPushConfigured(res.configured);
+          setPushPublicKey(res.publicKey);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setPushConfigured(false);
+          setPushPublicKey(null);
+        }
+      });
+    if (pushSupported) {
+      getExistingBrowserPushSubscription()
+        .then(async (sub) => {
+          if (!active) return;
+          if (!sub) {
+            setPushActiveSubId(null);
+            return;
+          }
+          const subId = await buildPushSubId(user.uid, sub.endpoint);
+          if (active) setPushActiveSubId(subId);
+        })
+        .catch(() => {
+          if (active) setPushActiveSubId(null);
+        });
+    }
     return () => {
       active = false;
     };
-  }, [open, board, user]);
+  }, [open, board, user, pushSupported]);
 
   useEffect(() => {
     if (!open || !userEmail) return;
@@ -386,8 +435,102 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
     }
   };
 
+  const handleToggleDevicePush = async () => {
+    if (!pushSupported) return;
+    if (!isOnline) {
+      onNotify(t.pushOfflineNotice, 'warning');
+      return;
+    }
+    setPushBusy(true);
+    try {
+      if (pushActiveSubId) {
+        const prevEndpoint = await unsubscribeBrowserPush();
+        const targetId = prevEndpoint
+          ? await buildPushSubId(user.uid, prevEndpoint)
+          : pushActiveSubId;
+        await deletePushSubscription(board.boardId, targetId);
+        setPushActiveSubId(null);
+        onNotify(t.pushDisabledToast, 'info');
+      } else {
+        if (!pushConfigured || !pushPublicKey) {
+          onNotify(t.pushServerUnconfigured, 'warning');
+          return;
+        }
+        const sub = await subscribeBrowserPush(pushPublicKey);
+        const subId = await buildPushSubId(user.uid, sub.endpoint);
+        await savePushSubscription(user, board.boardId, {
+          subId,
+          endpoint: sub.endpoint,
+          p256dh: sub.p256dh,
+          auth: sub.auth,
+          userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
+        });
+        setPushActiveSubId(subId);
+        onNotify(t.pushEnabledToast, 'success');
+      }
+    } catch {
+      onNotify(t.pushErrorToast, 'warning');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    if (!isOwner || !pushConfigured) return;
+    if (!isOnline) {
+      onNotify(t.pushOfflineNotice, 'warning');
+      return;
+    }
+    setPushBusy(true);
+    try {
+      let ownSubPayload:
+        | { subId?: string; endpoint: string; p256dh: string; auth: string }
+        | undefined;
+      if (pushSupported) {
+        const existing = await getExistingBrowserPushSubscription();
+        if (existing) {
+          const json = existing.toJSON();
+          if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
+            ownSubPayload = {
+              subId: await buildPushSubId(user.uid, json.endpoint),
+              endpoint: json.endpoint,
+              p256dh: json.keys.p256dh,
+              auth: json.keys.auth,
+            };
+          }
+        }
+      }
+      const title = nextUpcomingEvent
+        ? `${board.title} — ${nextUpcomingEvent.series.name}`
+        : `${board.title}`;
+      const body = nextUpcomingEvent
+        ? formatDateTimeCompact(nextUpcomingEvent.occ.scheduledMs, locale, hour12)
+        : t.pushDeviceDescOn;
+      const res = await sendNextEventPush(user, {
+        boardId: board.boardId,
+        title,
+        body,
+        subscription: ownSubPayload,
+      });
+      if (!res.configured) {
+        setPushConfigured(false);
+        onNotify(t.pushServerUnconfigured, 'warning');
+        return;
+      }
+      onNotify(t.pushTestSentToast(res.sent), res.sent > 0 ? 'success' : 'warning');
+    } catch {
+      onNotify(t.pushErrorToast, 'warning');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
   const handleSendNextEventReminders = async () => {
     if (!isOwner || !nextUpcomingEvent) return;
+    if (!isOnline) {
+      onNotify(t.pwaOfflineEmailNotice, 'warning');
+      return;
+    }
     const recipients = authorizedEmails
       .map((a) => normalizeEmail(a.email))
       .filter((email) => {
@@ -710,6 +853,59 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
               })()}
             </div>
 
+            {/* Native Web Push (PWA) Device Controls */}
+            <div className="space-y-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {t.pushDeviceTitle}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    {!pushSupported
+                      ? t.pushDeviceUnsupported
+                      : pushConfigured === false
+                      ? t.pushServerUnconfigured
+                      : pushActiveSubId
+                      ? t.pushDeviceDescOn
+                      : t.pushDeviceDescOff}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {pushSupported && (
+                    <button
+                      type="button"
+                      disabled={pushBusy || !isOnline || (!pushActiveSubId && pushConfigured === false)}
+                      onClick={() => void handleToggleDevicePush()}
+                      className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                        pushActiveSubId
+                          ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          : 'bg-blue-600 text-white hover:bg-blue-700'
+                      }`}
+                    >
+                      {pushActiveSubId ? t.pushDisableBtn : t.pushEnableBtn}
+                    </button>
+                  )}
+                  {isOwner && pushConfigured && (
+                    <button
+                      type="button"
+                      disabled={pushBusy || !isOnline}
+                      onClick={() => void handleSendTestPush()}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                      {t.pushTestBtn}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {!isOnline && (
+                <p className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t.pushOfflineNotice}</span>
+                </p>
+              )}
+            </div>
+
             {/* My Subscription Toggle */}
             {userEmail && (
               <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3.5">
@@ -746,13 +942,19 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
             {/* Owner-only Controls & Recipient Status List */}
             {isOwner && (
               <div className="space-y-4 border-t border-slate-200 dark:border-slate-800 pt-4">
+                {!isOnline && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                    <WifiOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{t.pwaOfflineEmailNotice}</span>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-sm font-medium text-slate-900 dark:text-slate-100">
                     {t.emailRecipientsTitle} ({authorizedEmails.length})
                   </h4>
                   <button
                     type="button"
-                    disabled={emailBusy || !nextUpcomingEvent || authorizedEmails.length === 0}
+                    disabled={!isOnline || emailBusy || !nextUpcomingEvent || authorizedEmails.length === 0}
                     onClick={() => void handleSendNextEventReminders()}
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-3 text-xs font-medium text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >

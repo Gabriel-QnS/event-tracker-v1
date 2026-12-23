@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import nodemailer from 'nodemailer';
+import * as webpush from 'web-push';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
@@ -44,9 +46,63 @@ const UNSUBSCRIBE_SECRET =
     ? process.env.UNSUBSCRIBE_SECRET
     : crypto.randomBytes(32).toString('hex');
 
-// In-memory rate-limit & unsubscribe caches supplementing Firestore state.
+// In-memory rate-limit, push dedupe & unsubscribe caches supplementing Firestore state.
 const ownerMessageLastSentByUid = new Map<string, number>();
 const unsubscribedKeys = new Set<string>();
+const sentAutoPushes = new Set<string>();
+let vapidInitialized = false;
+
+const ALLOWED_PUSH_HOST_EXACT = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'web.push.apple.com',
+]);
+
+const ALLOWED_PUSH_HOST_SUFFIXES = [
+  '.push.services.mozilla.com',
+  '.push.apple.com',
+  '.notify.windows.com',
+  '.googleapis.com',
+];
+
+function isAllowedPushEndpoint(raw: string): boolean {
+  if (typeof raw !== 'string' || raw.length < 20 || raw.length > 500) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || /^(\d+\.){3}\d+$/.test(host) || host.includes(':')) {
+      return false;
+    }
+    if (ALLOWED_PUSH_HOST_EXACT.has(host)) return true;
+    return ALLOWED_PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  } catch {
+    return false;
+  }
+}
+
+function getVapidConfig() {
+  const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || '';
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim() || '';
+  const rawSubject = process.env.VAPID_SUBJECT?.trim() || '';
+  const subject =
+    rawSubject && (rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://'))
+      ? rawSubject
+      : `mailto:${getOwnerEmail()}`;
+  const configured = Boolean(publicKey.length >= 20 && privateKey.length >= 20);
+  if (configured && !vapidInitialized) {
+    try {
+      webpush.setVapidDetails(subject, publicKey, privateKey);
+      vapidInitialized = true;
+    } catch (err) {
+      console.warn('Invalid VAPID configuration:', err instanceof Error ? err.message : err);
+      return { publicKey: '', privateKey: '', subject, configured: false };
+    }
+  }
+  return { publicKey, privateKey, subject, configured };
+}
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -334,7 +390,8 @@ function resolveBackgroundAppUrl(): string {
 async function runBackgroundReminderSweep(): Promise<void> {
   if (backgroundSweepInFlight) return;
   const cfg = getSmtpConfig();
-  if (!cfg.configured) return;
+  const vapidCfg = getVapidConfig();
+  if (!cfg.configured && !vapidCfg.configured) return;
 
   const now = Date.now();
   if (now < backgroundBackoffUntilMs) return;
@@ -345,8 +402,7 @@ async function runBackgroundReminderSweep(): Promise<void> {
     backgroundIamReady = true;
     loggedIamWarning = false;
 
-    const transporter = createTransporter();
-    if (!transporter) return;
+    const transporter = cfg.configured ? createTransporter() : null;
 
     const appUrl = resolveBackgroundAppUrl();
     const lang: 'es' | 'en' = process.env.DEFAULT_EMAIL_LANG === 'en' ? 'en' : 'es';
@@ -446,13 +502,69 @@ async function runBackgroundReminderSweep(): Promise<void> {
           return true;
         });
 
-      if (recipients.length === 0) {
+      const scheduledLabel = formatScheduledForEmail(scheduledMs, lang);
+      const boardUrl = `${appUrl}/?boardId=${encodeURIComponent(boardId)}`;
+
+      // Dispatch native Web Push notifications if VAPID is configured
+      if (vapidCfg.configured) {
+        try {
+          const pushSnap = await adminDb
+            .collection('boards')
+            .doc(boardId)
+            .collection('pushSubscriptions')
+            .limit(100)
+            .get();
+          const pushPayload = JSON.stringify({
+            title: sanitizeHeader(`${boardTitle} — ${seriesName}`, 100),
+            body: sanitizeHeader(
+              lang === 'es'
+                ? `${scheduledLabel} (Día ${dayNumber} · Cada ${intervalHours}h)`
+                : `${scheduledLabel} (Day ${dayNumber} · Every ${intervalHours}h)`,
+              200
+            ),
+            url: `/?boardId=${encodeURIComponent(boardId)}`,
+            tag: `next-event-${boardId}-${occId}`,
+          });
+          for (const pDoc of pushSnap.docs) {
+            const pData = pDoc.data();
+            const subId = pDoc.id;
+            const pushKey = `${boardId}::${occId}::${subId}`;
+            if (sentAutoPushes.has(pushKey)) continue;
+            const endpoint = typeof pData.endpoint === 'string' ? pData.endpoint : '';
+            const p256dh = typeof pData.p256dh === 'string' ? pData.p256dh : '';
+            const auth = typeof pData.auth === 'string' ? pData.auth : '';
+            if (!isAllowedPushEndpoint(endpoint) || !p256dh || !auth) continue;
+            try {
+              await webpush.sendNotification(
+                { endpoint, keys: { p256dh, auth } },
+                pushPayload,
+                { TTL: 3600 }
+              );
+              sentAutoPushes.add(pushKey);
+            } catch (pushErr) {
+              const statusCode = (pushErr as { statusCode?: number })?.statusCode;
+              if (statusCode === 404 || statusCode === 410) {
+                await pDoc.ref.delete().catch(() => undefined);
+              }
+            }
+          }
+        } catch (pushListErr) {
+          console.warn(
+            'Background push dispatch skipped:',
+            pushListErr instanceof Error ? pushListErr.message : pushListErr
+          );
+        }
+      }
+
+      if (!transporter || recipients.length === 0) {
+        if (!transporter) {
+          // Only mark email dedupe when SMTP wasn't pending
+          continue;
+        }
         sentAutoReminders.add(dedupeKey);
         continue;
       }
 
-      const scheduledLabel = formatScheduledForEmail(scheduledMs, lang);
-      const boardUrl = `${appUrl}/?boardId=${encodeURIComponent(boardId)}`;
       const delivered: string[] = [];
 
       for (const recipientEmail of recipients) {
@@ -604,6 +716,134 @@ async function startServer() {
       backgroundEnabled: cfg.configured && backgroundIamReady,
       intervalMinutes: BACKGROUND_INTERVAL_MINUTES,
     });
+  });
+
+  // Check if native Web Push (VAPID) is configured (only public key is returned)
+  app.get('/api/push/status', requireFirebaseAuth, (_req: AuthedRequest, res: Response) => {
+    const vapidCfg = getVapidConfig();
+    res.json({
+      configured: vapidCfg.configured,
+      publicKey: vapidCfg.configured ? vapidCfg.publicKey : null,
+      backgroundEnabled: vapidCfg.configured && backgroundIamReady,
+    });
+  });
+
+  // Owner-verified test/manual Web Push notification for the next upcoming event
+  app.post('/api/push/send-next-event', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    const vapidCfg = getVapidConfig();
+    if (!vapidCfg.configured) {
+      res.status(200).json({ configured: false, sent: 0, removed: 0, failed: 0 });
+      return;
+    }
+
+    const { boardId, title, body, subscription } = (req.body ?? {}) as {
+      boardId?: unknown;
+      title?: unknown;
+      body?: unknown;
+      subscription?: {
+        subId?: unknown;
+        endpoint?: unknown;
+        p256dh?: unknown;
+        auth?: unknown;
+      };
+    };
+
+    if (typeof boardId !== 'string' || !SAFE_ID_PATTERN.test(boardId)) {
+      res.status(400).json({ error: 'Invalid boardId.' });
+      return;
+    }
+    if (typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) {
+      res.status(400).json({ error: 'Missing notification title or body.' });
+      return;
+    }
+
+    const idToken = extractBearerToken(req);
+    const callerUid = req.decodedUser?.uid || '';
+    const boardFields = await fetchFirestoreDocAsUser(`boards/${boardId}`, idToken);
+    if (!boardFields || readFsString(boardFields, 'ownerId') !== callerUid) {
+      res.status(403).json({ error: 'Only the board owner can send push notifications.' });
+      return;
+    }
+
+    const payload = JSON.stringify({
+      title: sanitizeHeader(title, 100),
+      body: sanitizeHeader(body, 220),
+      url: `/?boardId=${encodeURIComponent(boardId)}`,
+      tag: `manual-push-${boardId}`,
+    });
+
+    type TargetSub = { subId?: string; endpoint: string; p256dh: string; auth: string };
+    const targets: TargetSub[] = [];
+
+    if (subscription && typeof subscription === 'object') {
+      const endpoint = typeof subscription.endpoint === 'string' ? subscription.endpoint : '';
+      const p256dh = typeof subscription.p256dh === 'string' ? subscription.p256dh : '';
+      const auth = typeof subscription.auth === 'string' ? subscription.auth : '';
+      const subId = typeof subscription.subId === 'string' && SAFE_ID_PATTERN.test(subscription.subId)
+        ? subscription.subId
+        : undefined;
+      if (!isAllowedPushEndpoint(endpoint) || !p256dh || !auth) {
+        res.status(400).json({ error: 'Invalid push subscription endpoint or keys.' });
+        return;
+      }
+      targets.push({ subId, endpoint, p256dh, auth });
+    } else if (backgroundIamReady) {
+      try {
+        const snap = await adminDb
+          .collection('boards')
+          .doc(boardId)
+          .collection('pushSubscriptions')
+          .limit(100)
+          .get();
+        for (const d of snap.docs) {
+          const data = d.data();
+          const endpoint = typeof data.endpoint === 'string' ? data.endpoint : '';
+          const p256dh = typeof data.p256dh === 'string' ? data.p256dh : '';
+          const auth = typeof data.auth === 'string' ? data.auth : '';
+          if (isAllowedPushEndpoint(endpoint) && p256dh && auth) {
+            targets.push({ subId: d.id, endpoint, p256dh, auth });
+          }
+        }
+      } catch (err) {
+        console.warn('Could not read pushSubscriptions:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    let sent = 0;
+    let removed = 0;
+    let failed = 0;
+
+    for (const target of targets) {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: target.endpoint,
+            keys: { p256dh: target.p256dh, auth: target.auth },
+          },
+          payload,
+          { TTL: 3600 }
+        );
+        sent += 1;
+      } catch (err) {
+        const statusCode = (err as { statusCode?: number })?.statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          removed += 1;
+          if (target.subId && backgroundIamReady) {
+            await adminDb
+              .collection('boards')
+              .doc(boardId)
+              .collection('pushSubscriptions')
+              .doc(target.subId)
+              .delete()
+              .catch(() => undefined);
+          }
+        } else {
+          failed += 1;
+        }
+      }
+    }
+
+    res.json({ configured: true, sent, removed, failed });
   });
 
   // Send a single next-event reminder email with an embedded one-click unsubscribe link
@@ -964,10 +1204,43 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: hmrDisabled
+        ? [
+            {
+              name: 'disable-hmr-client-connect',
+              enforce: 'post',
+              transform(code: string, id: string) {
+                const cleanId = id.split('?')[0].replace(/\\/g, '/');
+                if (cleanId.endsWith('vite/dist/client/client.mjs')) {
+                  return {
+                    code: code
+                      .replace(
+                        'transport.connect(createHMRHandler(handleMessage));',
+                        '/* HMR disabled: skip WebSocket connection */'
+                      )
+                      .replace(
+                        'else throw new SendBeforeConnectError("send was called before connect");',
+                        'else return;'
+                      ),
+                    map: null,
+                  };
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
+      server: {
+        middlewareMode: true,
+        ws: hmrDisabled ? false : { server: httpServer },
+        ...(hmrDisabled ? { hmr: false } : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -979,7 +1252,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Rastreador de Eventos server listening on http://localhost:${PORT}`);
     // Start low-frequency server-side reminder scheduler (no browser tab required once IAM is granted).
     const initialTimer = setTimeout(() => {

@@ -12,6 +12,8 @@ import {
 import {
   Bell,
   BellOff,
+  Check,
+  Clock,
   LogOut,
   MessageSquare,
   Moon,
@@ -55,6 +57,7 @@ import {
   markEmailReminderSent,
   normalizeEmail,
   removeBoardMember,
+  rescheduleOccurrence,
   saveBoardMedia,
   seedDefaultInventoryItems,
   setEmailSubscription,
@@ -62,6 +65,7 @@ import {
   updateBoardSettings,
   updateEventSeries,
   updateInventoryItem,
+  updateOccurrenceCompletionMeta,
 } from './services/boardService';
 import {
   checkEmailUnsubscribedOnServer,
@@ -110,10 +114,17 @@ import { BottomCounterBar } from './components/BottomCounterBar';
 import { SeriesModal } from './components/SeriesModal';
 import { SeriesDetailsModal } from './components/SeriesDetailsModal';
 import { OccurrenceModal } from './components/OccurrenceModal';
+import {
+  EditOccurrenceModal,
+  type EditOccurrenceSubmitPayload,
+} from './components/EditOccurrenceModal';
+import { CompleteOccurrenceModal } from './components/CompleteOccurrenceModal';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { ContactOwnerModal } from './components/ContactOwnerModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 type ActiveTab = 'schedule' | 'inventory' | 'analytics' | 'activity';
 
@@ -145,8 +156,19 @@ function setBoardIdInUrl(boardId: string | null): void {
 }
 
 function TrackerWorkspace() {
-  const { lang, setLang, locale, theme, toggleTheme, timeFormat, hour12, setTimeFormat, t } =
-    usePreferences();
+  const {
+    lang,
+    setLang,
+    locale,
+    theme,
+    toggleTheme,
+    timeFormat,
+    hour12,
+    setTimeFormat,
+    completionMode,
+    setCompletionMode,
+    t,
+  } = usePreferences();
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -183,6 +205,8 @@ function TrackerWorkspace() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
   const [togglingIds, setTogglingIds] = useState<Set<string>>(new Set());
+  const [pendingOccIds, setPendingOccIds] = useState<Set<string>>(new Set());
+  const [pendingInventoryIds, setPendingInventoryIds] = useState<Set<string>>(new Set());
   const [inventoryBusyIds, setInventoryBusyIds] = useState<Set<string>>(new Set());
   const [seedingInventory, setSeedingInventory] = useState(false);
 
@@ -215,6 +239,10 @@ function TrackerWorkspace() {
   const [occModalOpen, setOccModalOpen] = useState(false);
   const [occModalDefaultIso, setOccModalDefaultIso] = useState(DEFAULT_START_ISO);
   const [occModalBusy, setOccModalBusy] = useState(false);
+  const [editingOccurrence, setEditingOccurrence] = useState<Occurrence | null>(null);
+  const [editOccBusy, setEditOccBusy] = useState(false);
+  const [completingOccurrence, setCompletingOccurrence] = useState<Occurrence | null>(null);
+  const [completeOccBusy, setCompleteOccBusy] = useState(false);
   const [deletingOccurrence, setDeletingOccurrence] = useState<Occurrence | null>(null);
   const [deleteOccBusy, setDeleteOccBusy] = useState(false);
 
@@ -292,10 +320,12 @@ function TrackerWorkspace() {
         setSeriesComments([]);
         setDetailsSeriesId(null);
         setOccurrences([]);
+        setPendingOccIds(new Set());
         setMembers([]);
         setLogs([]);
         setCompletedArchive([]);
         setInventoryItems([]);
+        setPendingInventoryIds(new Set());
         setInventoryImages(new Map());
         setBoardProfileUrl(null);
         setBoardBannerUrl(null);
@@ -430,7 +460,9 @@ function TrackerWorkspace() {
     setSeriesComments([]);
     setDetailsSeriesId(null);
     setCompletedArchive([]);
+    setPendingOccIds(new Set());
     setInventoryItems([]);
+    setPendingInventoryIds(new Set());
     setInventoryImages(new Map());
     setBoardProfileUrl(null);
     setBoardBannerUrl(null);
@@ -475,10 +507,16 @@ function TrackerWorkspace() {
     const occPath = `boards/${activeBoardId}/occurrences`;
     const unsubOcc = onSnapshot(
       query(collection(db, occPath), limit(1000)),
+      { includeMetadataChanges: true },
       (snap) => {
         const list = snap.docs.map((d) => d.data() as Occurrence);
         list.sort((a, b) => a.scheduledMs - b.scheduledMs);
         setOccurrences(list);
+        const pending = new Set<string>();
+        for (const d of snap.docs) {
+          if (d.metadata.hasPendingWrites) pending.add(d.id);
+        }
+        setPendingOccIds(pending);
       },
       (err) => {
         if (!String(err).includes('permission-denied')) {
@@ -529,6 +567,7 @@ function TrackerWorkspace() {
     const invPath = `boards/${activeBoardId}/inventory`;
     const unsubInventory = onSnapshot(
       query(collection(db, invPath), limit(200)),
+      { includeMetadataChanges: true },
       (snap) => {
         const list = snap.docs.map((d) => d.data() as InventoryItem);
         list.sort((a, b) => {
@@ -536,6 +575,11 @@ function TrackerWorkspace() {
           return diff !== 0 ? diff : a.name.localeCompare(b.name);
         });
         setInventoryItems(list);
+        const pending = new Set<string>();
+        for (const d of snap.docs) {
+          if (d.metadata.hasPendingWrites) pending.add(d.id);
+        }
+        setPendingInventoryIds(pending);
       },
       (err) => {
         if (!String(err).includes('permission-denied')) {
@@ -707,6 +751,7 @@ function TrackerWorkspace() {
         : DEFAULT_EMAIL_LEAD_MINUTES;
     const seriesById = new Map(seriesList.map((s) => [s.seriesId, s]));
     const checkAutoEmail = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       const now = Date.now();
       const upcoming = occurrences
         .filter((o) => !o.completed && o.scheduledMs >= now && seriesById.has(o.seriesId))
@@ -911,7 +956,11 @@ function TrackerWorkspace() {
     setActiveTab('schedule');
   };
 
-  const handleToggleOccurrence = async (occ: Occurrence, nextCompleted: boolean) => {
+  const executeToggleOccurrence = async (
+    occ: Occurrence,
+    nextCompleted: boolean,
+    options?: { completedAtMs?: number; completedTimeRecorded?: boolean }
+  ) => {
     if (!user || !board) return;
     const s = seriesMap.get(occ.seriesId);
     if (!s) return;
@@ -921,13 +970,106 @@ function TrackerWorkspace() {
       return next;
     });
     try {
-      await toggleOccurrenceCompletion(user, board.boardId, occ, s.name, nextCompleted);
+      await toggleOccurrenceCompletion(user, board.boardId, occ, s.name, nextCompleted, options);
     } finally {
       setTogglingIds((prev) => {
         const next = new Set(prev);
         next.delete(occ.occurrenceId);
         return next;
       });
+    }
+  };
+
+  const handleToggleOccurrence = async (occ: Occurrence, nextCompleted: boolean) => {
+    if (!user || !board) return;
+    if (nextCompleted && completionMode === 'timed') {
+      setCompletingOccurrence(occ);
+      return;
+    }
+    await executeToggleOccurrence(
+      occ,
+      nextCompleted,
+      nextCompleted ? { completedTimeRecorded: false } : undefined
+    );
+  };
+
+  const handleConfirmCompleteTimed = async (completedAtMs: number) => {
+    if (!completingOccurrence) return;
+    setCompleteOccBusy(true);
+    try {
+      await executeToggleOccurrence(completingOccurrence, true, {
+        completedAtMs,
+        completedTimeRecorded: true,
+      });
+      setCompletingOccurrence(null);
+    } finally {
+      setCompleteOccBusy(false);
+    }
+  };
+
+  const handleConfirmCompleteSimple = async () => {
+    if (!completingOccurrence) return;
+    setCompleteOccBusy(true);
+    try {
+      await executeToggleOccurrence(completingOccurrence, true, {
+        completedTimeRecorded: false,
+      });
+      setCompletingOccurrence(null);
+    } finally {
+      setCompleteOccBusy(false);
+    }
+  };
+
+  const handleSaveEditOccurrence = async (payload: EditOccurrenceSubmitPayload) => {
+    if (!user || !board || !editingOccurrence) return;
+    const series = seriesMap.get(editingOccurrence.seriesId);
+    if (!series) return;
+    setEditOccBusy(true);
+    try {
+      let rescheduleResult: { updatedCount: number; deltaMs: number } | null = null;
+      if (payload.scheduledChanged) {
+        rescheduleResult = await rescheduleOccurrence(
+          user,
+          board,
+          editingOccurrence,
+          series.name,
+          payload.newDateTimeIso,
+          payload.scope,
+          occurrences
+        );
+      }
+      if (payload.completionMetaChanged && editingOccurrence.completed) {
+        await updateOccurrenceCompletionMeta(
+          user,
+          board.boardId,
+          editingOccurrence,
+          series.name,
+          payload.completedTimeRecorded,
+          payload.completedAtMs
+        );
+      }
+      setEditingOccurrence(null);
+      if (rescheduleResult) {
+        if (payload.scope === 'future' && rescheduleResult.updatedCount > 1) {
+          showToast(
+            t.occurrenceRescheduledFutureToast(series.name, rescheduleResult.updatedCount - 1),
+            'success'
+          );
+        } else {
+          const newMs = editingOccurrence.scheduledMs + rescheduleResult.deltaMs;
+          showToast(
+            t.occurrenceRescheduledSingleToast(
+              series.name,
+              formatDateTimeCompact(newMs, locale, hour12)
+            ),
+            'success'
+          );
+        }
+      } else if (payload.completionMetaChanged) {
+        showToast(t.occurrenceCompletionUpdatedToast(series.name), 'success');
+      }
+    } finally {
+      setEditOccBusy(false);
     }
   };
 
@@ -1152,7 +1294,7 @@ function TrackerWorkspace() {
   const handleAdjustInventoryCounter = async (
     item: InventoryItem,
     field: 'quantity' | 'totalNeeded' | 'used' | 'pending',
-    nextVal: number
+    delta: number
   ) => {
     if (!user || !board) return;
     setInventoryBusyIds((prev) => {
@@ -1161,7 +1303,7 @@ function TrackerWorkspace() {
       return next;
     });
     try {
-      await adjustInventoryCounter(user, board.boardId, item, field, nextVal);
+      await adjustInventoryCounter(user, board.boardId, item, field, delta);
     } finally {
       setInventoryBusyIds((prev) => {
         const next = new Set(prev);
@@ -1536,6 +1678,43 @@ function TrackerWorkspace() {
               </button>
             </div>
 
+            {/* Global Completion Mode Toggle: Simple vs Exact Time */}
+            <div
+              role="group"
+              aria-label={t.completionModeAria}
+              className="inline-flex h-9 items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => setCompletionMode('timed')}
+                aria-pressed={completionMode === 'timed'}
+                title={t.completionModeTimedTitle}
+                className={`inline-flex h-7.5 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  completionMode === 'timed'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Clock className="h-3 w-3 shrink-0" />
+                <span>{t.completionModeTimed}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompletionMode('simple')}
+                aria-pressed={completionMode === 'simple'}
+                title={t.completionModeSimpleTitle}
+                className={`inline-flex h-7.5 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  completionMode === 'simple'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Check className="h-3 w-3 shrink-0" />
+                <span className="hidden sm:inline">{t.completionModeSimple}</span>
+                <span className="sm:hidden">{t.completionModeSimpleShort}</span>
+              </button>
+            </div>
+
             {/* Theme Switcher */}
             <button
               type="button"
@@ -1547,6 +1726,9 @@ function TrackerWorkspace() {
               {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               <span className="hidden sm:inline">{theme === 'dark' ? t.themeLight : t.themeDark}</span>
             </button>
+
+            {/* In-App PWA Install Prompt */}
+            <PWAInstallButton />
 
             {notifPermission !== 'granted' && notifPermission !== 'unsupported' ? (
               <button
@@ -1679,6 +1861,7 @@ function TrackerWorkspace() {
             seriesComments={seriesComments}
             completedArchive={completedArchive}
             togglingIds={togglingIds}
+            pendingSyncIds={pendingOccIds}
             onToggleOccurrence={handleToggleOccurrence}
             onEditSeries={(s) => {
               setEditingSeries(s);
@@ -1692,6 +1875,7 @@ function TrackerWorkspace() {
               setSeriesModalOpen(true);
             }}
             onAddOccurrence={handleOpenAddOccurrence}
+            onEditOccurrence={(occ) => setEditingOccurrence(occ)}
             onDeleteOccurrence={(occ) => setDeletingOccurrence(occ)}
             onRemoveArchiveItem={handleRemoveArchiveItem}
             onClearArchive={() => setConfirmClearArchive(true)}
@@ -1701,6 +1885,7 @@ function TrackerWorkspace() {
             items={inventoryItems}
             imagesMap={inventoryImages}
             busyIds={inventoryBusyIds}
+            pendingSyncIds={pendingInventoryIds}
             seeding={seedingInventory}
             onAdjustCounter={handleAdjustInventoryCounter}
             onNewItem={() => {
@@ -1724,6 +1909,9 @@ function TrackerWorkspace() {
           <ActivityView logs={logs} />
         )}
       </main>
+
+      {/* Offline Connectivity & Sync Indicator */}
+      <OfflineIndicator pendingCount={pendingOccIds.size + pendingInventoryIds.size} />
 
       {/* Real-time Bottom Sticky Counter */}
       {board && <BottomCounterBar seriesList={seriesList} occurrences={occurrences} />}
@@ -1772,6 +1960,31 @@ function TrackerWorkspace() {
             busy={occModalBusy}
             onClose={() => setOccModalOpen(false)}
             onSubmit={handleAddSingleOccurrence}
+          />
+
+          <EditOccurrenceModal
+            open={editingOccurrence !== null}
+            board={board}
+            occurrence={editingOccurrence}
+            series={
+              editingOccurrence ? seriesMap.get(editingOccurrence.seriesId) ?? null : null
+            }
+            allOccurrences={occurrences}
+            busy={editOccBusy}
+            onClose={() => setEditingOccurrence(null)}
+            onSubmit={handleSaveEditOccurrence}
+          />
+
+          <CompleteOccurrenceModal
+            open={completingOccurrence !== null}
+            occurrence={completingOccurrence}
+            series={
+              completingOccurrence ? seriesMap.get(completingOccurrence.seriesId) ?? null : null
+            }
+            busy={completeOccBusy}
+            onClose={() => setCompletingOccurrence(null)}
+            onConfirmTimed={handleConfirmCompleteTimed}
+            onConfirmSimple={handleConfirmCompleteSimple}
           />
 
           <InventoryItemModal
